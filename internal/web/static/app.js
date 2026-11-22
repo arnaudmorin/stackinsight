@@ -99,6 +99,55 @@
     if (co && data.companies) charts.push(companies(co, data));
   }
 
+  // Releases multi-select: keep the summary text and the "every release"
+  // marker in sync with the checked boxes.
+  function syncReleases() {
+    const menu = document.getElementById("releases");
+    if (!menu) return;
+    const checked = Array.from(menu.querySelectorAll('input[type="checkbox"]:checked')).map((i) => i.value);
+    menu.querySelector('input[type="hidden"]').disabled = checked.length > 0;
+    document.getElementById("releases-summary").textContent =
+      checked.length === 0 ? "All releases" : checked.length <= 2 ? checked.join(", ") : checked.length + " releases";
+  }
+  document.addEventListener("change", (e) => {
+    if (e.target.closest && e.target.closest("#releases")) syncReleases();
+  });
+  document.addEventListener("click", (e) => {
+    const btn = e.target.closest && e.target.closest('[data-action="all-releases"]');
+    if (btn) {
+      const menu = document.getElementById("releases");
+      menu.querySelectorAll('input[type="checkbox"]').forEach((i) => (i.checked = false));
+      syncReleases();
+      menu.open = false;
+      menu.dispatchEvent(new Event("change", { bubbles: true }));
+      return;
+    }
+    // Close the dropdowns on a click elsewhere.
+    const rel = document.getElementById("releases");
+    if (rel && rel.open && !rel.contains(e.target)) rel.open = false;
+    const results = document.getElementById("person-results");
+    if (results && !e.target.closest(".person-search")) results.innerHTML = "";
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      const rel = document.getElementById("releases");
+      if (rel) rel.open = false;
+      const results = document.getElementById("person-results");
+      if (results) results.innerHTML = "";
+      return;
+    }
+    // Arrow keys move between the person box and its suggestions.
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    const box = e.target.closest && e.target.closest(".person-search");
+    if (!box) return;
+    const links = Array.from(box.querySelectorAll(".people a"));
+    if (!links.length) return;
+    e.preventDefault();
+    const i = links.indexOf(document.activeElement);
+    const next = e.key === "ArrowDown" ? Math.min(i + 1, links.length - 1) : i - 1;
+    (next < 0 ? box.querySelector("input") : links[next]).focus();
+  });
+
   window.addEventListener("resize", () => charts.forEach((c) => c.resize()));
   window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", render);
   document.addEventListener("DOMContentLoaded", render);

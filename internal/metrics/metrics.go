@@ -43,7 +43,7 @@ func MetricByID(id string) Metric {
 // Filter restricts the events taken into account.
 type Filter struct {
 	Metric    string
-	Release   string // "" or "all" for every release
+	Releases  []string // none for every release
 	From, To  time.Time
 	Namespace string
 	Project   string
@@ -54,8 +54,11 @@ type Filter struct {
 
 // MarshalJSON outputs only the filters that are set.
 func (f Filter) MarshalJSON() ([]byte, error) {
-	m := map[string]string{"metric": MetricByID(f.Metric).ID}
-	for k, v := range map[string]string{"release": f.Release, "namespace": f.Namespace,
+	m := map[string]any{"metric": MetricByID(f.Metric).ID}
+	if len(f.Releases) > 0 {
+		m["release"] = f.Releases
+	}
+	for k, v := range map[string]string{"namespace": f.Namespace,
 		"project": f.Project, "branch": f.Branch, "company": f.Company, "person": f.Person} {
 		if v != "" {
 			m[k] = v
@@ -81,8 +84,11 @@ func (f Filter) where() (string, []any) {
 		conds = append(conds, cond)
 		args = append(args, v)
 	}
-	if f.Release != "" && f.Release != "all" {
-		add("release = ?", f.Release)
+	if len(f.Releases) > 0 {
+		conds = append(conds, "release IN (?"+strings.Repeat(", ?", len(f.Releases)-1)+")")
+		for _, r := range f.Releases {
+			args = append(args, r)
+		}
 	}
 	if !f.From.IsZero() {
 		add("date >= ?", f.From.Unix())
@@ -428,6 +434,55 @@ func (e *Engine) PersonName(ctx context.Context, key string) string {
 		return n, err
 	})
 	return name
+}
+
+// Person is a person search result.
+type Person struct {
+	Key     string `json:"key"`
+	Name    string `json:"name"`
+	Company string `json:"company"`
+	// Email is the address that matched the query, if the query matched
+	// an address rather than the name.
+	Email  string `json:"email,omitempty"`
+	Events int64  `json:"events"`
+}
+
+// SearchPeople finds people by name or email (case-insensitive substring),
+// most active first.
+func (e *Engine) SearchPeople(ctx context.Context, q string, limit int) ([]Person, error) {
+	q = strings.ToLower(strings.TrimSpace(q))
+	if q == "" {
+		return []Person{}, nil
+	}
+	return cached(ctx, e, cacheKey("people", q, limit), func() ([]Person, error) {
+		like := "%" + strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`).Replace(q) + "%"
+		rows, err := e.db.QueryContext(ctx, `SELECT person_key, name, company, emails, events FROM persons
+			WHERE name LIKE ?1 ESCAPE '\' OR emails LIKE ?1 ESCAPE '\'
+			ORDER BY (lower(name) = ?2) DESC, (lower(name) LIKE ?3 ESCAPE '\') DESC, events DESC, name
+			LIMIT ?4`, like, q, strings.TrimPrefix(like, "%"), limit)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		out := []Person{}
+		for rows.Next() {
+			var p Person
+			var emails string
+			if err := rows.Scan(&p.Key, &p.Name, &p.Company, &emails, &p.Events); err != nil {
+				return nil, err
+			}
+			if !strings.Contains(strings.ToLower(p.Name), q) {
+				for _, m := range strings.Fields(emails) {
+					if strings.Contains(m, q) {
+						p.Email = m
+						break
+					}
+				}
+			}
+			out = append(out, p)
+		}
+		return out, rows.Err()
+	})
 }
 
 // AffiliationChange is a company change from default_data.

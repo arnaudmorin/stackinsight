@@ -1,0 +1,3 @@
+{{if .Term}}{{if .People}}<ul class="people">
+{{range .People}}  <li><a href="{{set $.Query "person" .Key}}"><span class="pname">{{.Name}}</span><span class="pmeta">{{.Company}}{{if .Email}} · {{.Email}}{{end}}</span></a></li>
+{{end}}</ul>{{else}}<p class="none">No one matches “{{.Term}}”.</p>{{end}}{{end}}

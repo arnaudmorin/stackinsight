@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"stackinsight/internal/affiliation"
@@ -142,6 +143,22 @@ func TestRebuild(t *testing.T) {
 	if got := count(t, s, `SELECT COUNT(*) FROM events WHERE person_key = 'p:1' AND company = 'Red Hat'
 		AND kind IN ('commit', 'review', 'patchset')`); got == 0 {
 		t.Error("dev08 has no Red Hat activity")
+	}
+	// The person index knows both of dev08's addresses, and covers
+	// exactly the people of the events.
+	var emails, company string
+	var n int
+	if err := s.DB.QueryRow(`SELECT emails, company, events FROM persons WHERE person_key = 'p:1'`).
+		Scan(&emails, &company, &n); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(emails, "dev08@redhat.com") || !strings.Contains(emails, "dev08@gmail.com") ||
+		company != "Red Hat" || n != count(t, s, `SELECT COUNT(*) FROM events WHERE person_key = 'p:1'`) {
+		t.Errorf("persons row for dev08: emails %q, company %q, events %d", emails, company, n)
+	}
+	if got, want := count(t, s, `SELECT COUNT(*) FROM persons`),
+		count(t, s, `SELECT COUNT(DISTINCT person_key) FROM events`); got != want {
+		t.Errorf("persons: %d rows, want %d", got, want)
 	}
 
 	// Unknown people fall back to their email domain.

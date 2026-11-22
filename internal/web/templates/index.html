@@ -1,18 +1,26 @@
 {{template "head" .}}
-<form id="filters" class="filters" action="/" method="get"
+<div class="filters">
+<form id="filters" class="filter-form" action="/" method="get"
       hx-get="/" hx-target="#main" hx-select="#main" hx-swap="outerHTML"
-      hx-push-url="true" hx-trigger="change, submit" hx-indicator="#main">
+      hx-push-url="true" hx-trigger="change delay:400ms, submit" hx-indicator="#main">
   <label>Metric
     <select name="metric">
       {{range .Metrics}}<option value="{{.ID}}"{{if eq .ID $.Metric.ID}} selected{{end}}>{{.Label}}</option>{{end}}
     </select>
   </label>
-  <label>Release
-    <select name="release">
-      <option value="all"{{if eq .Filter.Release "all"}} selected{{end}}>All releases</option>
-      {{range .Releases}}<option value="{{.Name}}"{{if eq .Name $.Filter.Release}} selected{{end}}>{{.Name}}</option>{{end}}
-    </select>
-  </label>
+  <div class="field">
+    <span class="field-label" id="releases-label">Releases</span>
+    <details class="multi" id="releases">
+      <summary aria-labelledby="releases-label releases-summary"><span id="releases-summary">{{releaseSummary .Filter}}</span></summary>
+      <div class="menu">
+        {{/* Sent when no box is checked: every release (an absent parameter means the current one). */}}
+        <input type="hidden" name="release" value=""{{if .Filter.Releases}} disabled{{end}}>
+        <button type="button" class="menu-action" data-action="all-releases">All releases</button>
+        {{range .Releases}}<label class="check"><input type="checkbox" name="release" value="{{.Name}}"{{if has $.Filter.Releases .Name}} checked{{end}}> {{.Name}}</label>
+        {{end}}
+      </div>
+    </details>
+  </div>
   <label>Namespace
     <select name="namespace">
       <option value="">openstack/ and x/</option>
@@ -31,6 +39,14 @@
   <datalist id="projects">{{range .Projects}}<option value="{{.}}">{{end}}</datalist>
   <datalist id="companies">{{range .Companies}}<option value="{{.}}">{{end}}</datalist>
 </form>
+<div class="field person-search">
+  <label class="field-label" for="person-q">Person</label>
+  <input id="person-q" type="search" name="q" placeholder="name or email" autocomplete="off"
+         hx-get="/people" hx-trigger="input changed delay:250ms, search" hx-include="#filters"
+         hx-target="#person-results" hx-swap="innerHTML" aria-controls="person-results">
+  <div id="person-results" class="menu results" aria-live="polite"></div>
+</div>
+</div>
 
 <main id="main">
   <div class="heading">

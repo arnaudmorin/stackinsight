@@ -60,7 +60,7 @@ func TestTop(t *testing.T) {
 	e := New(newDB(t).DB)
 	ctx := context.Background()
 
-	rows, err := e.Top(ctx, Filter{Metric: "commits", Release: "Epoxy"}, ByCompany, 10)
+	rows, err := e.Top(ctx, Filter{Metric: "commits", Releases: []string{"Epoxy"}}, ByCompany, 10)
 	if err != nil {
 		t.Fatal(err)
 	}

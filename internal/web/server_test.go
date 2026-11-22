@@ -36,6 +36,10 @@ func newServer(t *testing.T) *httptest.Server {
 	}
 	s.DB.Exec(`INSERT INTO releases (name, end_date) VALUES ('Current', ?), ('Old', 0)`, now.AddDate(0, 3, 0).Unix())
 	s.DB.Exec(`INSERT INTO people (id, name) VALUES (1, 'Ann')`)
+	s.DB.Exec(`INSERT INTO persons (person_key, name, emails, company, events) VALUES
+		('p:1', 'Ann <script>', 'ann@redhat.com ann@gmail.com', 'Red Hat', 1),
+		('a:2', 'Bob', 'bob@ovh.net', 'OVH', 2),
+		('a:3', 'Annabel', 'annabel@example.com', 'IBM', 9)`)
 	s.DB.Exec(`INSERT INTO stints (person_id, seq, company, end_date) VALUES (1, 0, 'IBM', 1500000000), (1, 1, 'Red Hat', NULL)`)
 
 	srv, err := New(metrics.New(s.DB))
@@ -65,7 +69,7 @@ func TestIndex(t *testing.T) {
 		t.Fatalf("GET / = %d: %s", code, body)
 	}
 	for _, want := range []string{"OpenStack contributions", "Red Hat", "OVH", "openstack/nova", "chart-data",
-		`<option value="Current" selected>`} {
+		`value="Current" checked>`, `<span id="releases-summary">Current</span>`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("GET / does not contain %q", want)
 		}
@@ -97,6 +101,76 @@ func TestIndex(t *testing.T) {
 	code, body, _ = get(t, ts.URL+"/?company=Nobody")
 	if code != 200 || !strings.Contains(body, "No activity matches") {
 		t.Errorf("empty result: %d", code)
+	}
+}
+
+func TestMultipleReleases(t *testing.T) {
+	ts := newServer(t)
+	// Two releases: both checked, both filtered on.
+	_, body, _ := get(t, ts.URL+"/?release=Current&release=Old")
+	for _, want := range []string{`value="Current" checked>`, // "Old" has no events: not listed
+		`<span id="releases-summary">Current, Old</span>`, `<input type="hidden" name="release" value="" disabled>`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("two releases: missing %q", want)
+		}
+	}
+	_, body, _ = get(t, ts.URL+"/api/v1/summary?release=Current&release=Old&release=Current")
+	if !strings.Contains(body, `"release":["Current","Old"]`) || !strings.Contains(body, `"value":2`) {
+		t.Errorf("two releases summary: %s", body)
+	}
+	// Only "Old": no commit in it.
+	_, body, _ = get(t, ts.URL+"/api/v1/summary?release=Old")
+	if !strings.Contains(body, `"value":0`) {
+		t.Errorf("Old summary: %s", body)
+	}
+	// An empty release value (no box checked) means every release.
+	_, body, _ = get(t, ts.URL+"/?release=")
+	if !strings.Contains(body, `<span id="releases-summary">All releases</span>`) || strings.Contains(body, `" checked>`) {
+		t.Error("empty release: not all releases")
+	}
+}
+
+func TestPeopleSearch(t *testing.T) {
+	ts := newServer(t)
+	// By name: substring, case-insensitive, prefix matches first.
+	_, body, _ := get(t, ts.URL+"/api/v1/people?q=ANN")
+	var res struct {
+		People []metrics.Person `json:"people"`
+	}
+	if err := json.Unmarshal([]byte(body), &res); err != nil {
+		t.Fatal(err, body)
+	}
+	if len(res.People) != 2 || res.People[0].Key != "a:3" || res.People[1].Key != "p:1" || res.People[0].Email != "" {
+		t.Errorf("by name: %+v", res.People)
+	}
+	// By email: the matching address is returned.
+	_, body, _ = get(t, ts.URL+"/api/v1/people?q=ann@gmail")
+	res.People = nil
+	json.Unmarshal([]byte(body), &res)
+	if len(res.People) != 1 || res.People[0].Key != "p:1" || res.People[0].Email != "ann@gmail.com" {
+		t.Errorf("by email: %+v", res.People)
+	}
+	// LIKE wildcards are literal.
+	_, body, _ = get(t, ts.URL+"/api/v1/people?q=%25")
+	if !strings.Contains(body, `"people":[]`) {
+		t.Errorf("wildcard: %s", body)
+	}
+	// HTML suggestions keep the other filters and escape names.
+	_, body, _ = get(t, ts.URL+"/people?q=bob@ovh&release=Current&metric=reviews")
+	if !strings.Contains(body, "metric=reviews") || !strings.Contains(body, "person=a%3A2") ||
+		!strings.Contains(body, "release=Current") || strings.Contains(body, "q=bob@ovh") || !strings.Contains(body, "bob@ovh.net") {
+		t.Errorf("suggestions: %s", body)
+	}
+	_, body, _ = get(t, ts.URL+"/people?q=ann")
+	if strings.Contains(body, "<script>") {
+		t.Error("suggestion not escaped")
+	}
+	if strings.Contains(body, "ann@") {
+		t.Error("emails shown for a name match")
+	}
+	_, body, _ = get(t, ts.URL+"/people?q=zzz")
+	if !strings.Contains(body, "No one matches") {
+		t.Errorf("no match: %s", body)
 	}
 }
 

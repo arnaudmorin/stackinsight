@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -121,6 +122,7 @@ func Rebuild(ctx context.Context, s *store.Store, r *affiliation.Resolver, opts 
 			return err
 		}
 		defer ins.Close()
+		persons := map[string]*personEntry{}
 		emit := func(kind string, id *identity, at int64, project, branch string, change, value, loc int) error {
 			if id.robot {
 				return nil
@@ -131,6 +133,7 @@ func Rebuild(ctx context.Context, s *store.Store, r *affiliation.Resolver, opts 
 				return nil
 			}
 			stats.Events[kind]++
+			persons[id.key] = persons[id.key].add(id, company, at)
 			_, err := ins.ExecContext(ctx, kind, at, r.ReleaseAt(t), project, gerrit.Namespace(project),
 				branch, id.key, id.name, company, change, value, loc)
 			return err
@@ -142,6 +145,9 @@ func Rebuild(ctx context.Context, s *store.Store, r *affiliation.Resolver, opts 
 			return err
 		}
 		if err := b.votes(ctx, tx, emit); err != nil {
+			return err
+		}
+		if err := writePersons(ctx, tx, persons); err != nil {
 			return err
 		}
 		for _, q := range []string{
@@ -456,6 +462,57 @@ func writeAffiliation(ctx context.Context, tx *sql.Tx, r *affiliation.Resolver) 
 	for _, rel := range r.Releases() {
 		if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO releases (name, end_date) VALUES (?, ?)`,
 			rel.Name, rel.End.Unix()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// personEntry accumulates what the person search needs about one person.
+type personEntry struct {
+	name    string
+	emails  map[string]bool
+	company string
+	lastAt  int64
+	events  int
+}
+
+func (p *personEntry) add(id *identity, company string, at int64) *personEntry {
+	if p == nil {
+		p = &personEntry{name: id.name, emails: map[string]bool{}}
+		if id.person != nil {
+			for _, e := range id.person.Emails {
+				p.emails[strings.ToLower(e)] = true
+			}
+		}
+	}
+	for _, e := range id.emails {
+		p.emails[strings.ToLower(e)] = true
+	}
+	if at >= p.lastAt {
+		p.lastAt, p.company = at, company
+	}
+	p.events++
+	return p
+}
+
+func writePersons(ctx context.Context, tx *sql.Tx, persons map[string]*personEntry) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM persons`); err != nil {
+		return err
+	}
+	ins, err := tx.PrepareContext(ctx, `INSERT INTO persons (person_key, name, emails, company, last_at, events)
+		VALUES (?, ?, ?, ?, ?, ?)`)
+	if err != nil {
+		return err
+	}
+	defer ins.Close()
+	for key, p := range persons {
+		emails := make([]string, 0, len(p.emails))
+		for e := range p.emails {
+			emails = append(emails, e)
+		}
+		sort.Strings(emails)
+		if _, err := ins.ExecContext(ctx, key, p.name, strings.Join(emails, " "), p.company, p.lastAt, p.events); err != nil {
 			return err
 		}
 	}

@@ -42,6 +42,8 @@ func New(m *metrics.Engine) (*Server, error) {
 	s.mux.Handle("GET /static/", cacheStatic(http.StripPrefix("/static/", http.FileServerFS(static))))
 	s.mux.HandleFunc("GET /{$}", s.index)
 	s.mux.HandleFunc("GET /affiliations", s.affiliations)
+	s.mux.HandleFunc("GET /people", s.people)
+	s.mux.HandleFunc("GET /api/v1/people", s.apiPeople)
 	s.mux.HandleFunc("GET /api/v1/summary", s.apiSummary)
 	s.mux.HandleFunc("GET /api/v1/top", s.apiTop)
 	s.mux.HandleFunc("GET /api/v1/timeline", s.apiTimeline)
@@ -64,24 +66,33 @@ func cacheStatic(h http.Handler) http.Handler {
 	})
 }
 
-// filterFromQuery reads filters from the query string. An absent release
-// means the current one; "all" means every release.
+// filterFromQuery reads filters from the query string. The release
+// parameter can be repeated. Absent, it means the current release; present
+// with no release name (empty or "all"), every release.
 func (s *Server) filterFromQuery(ctx context.Context, q url.Values) (metrics.Filter, error) {
 	f := metrics.Filter{
 		Metric:    metrics.MetricByID(q.Get("metric")).ID,
-		Release:   q.Get("release"),
 		Namespace: q.Get("namespace"),
 		Project:   q.Get("project"),
 		Branch:    q.Get("branch"),
 		Company:   q.Get("company"),
 		Person:    q.Get("person"),
 	}
+	seen := map[string]bool{}
+	for _, r := range q["release"] {
+		if r != "" && r != "all" && !seen[r] {
+			seen[r] = true
+			f.Releases = append(f.Releases, r)
+		}
+	}
 	if !q.Has("release") {
 		cur, err := s.m.CurrentRelease(ctx)
 		if err != nil {
 			return f, err
 		}
-		f.Release = cur
+		if cur != "" {
+			f.Releases = []string{cur}
+		}
 	}
 	for name, dst := range map[string]*time.Time{"from": &f.From, "to": &f.To} {
 		if v := q.Get(name); v != "" {
@@ -99,10 +110,13 @@ func (s *Server) filterFromQuery(ctx context.Context, q url.Values) (metrics.Fil
 }
 
 func (s *Server) bucket(f metrics.Filter) string {
-	if f.Release == "" || f.Release == "all" {
+	if len(f.Releases) == 0 {
 		if !f.From.IsZero() && (f.To.IsZero() || f.To.Sub(f.From) < 400*24*time.Hour) {
 			return "week"
 		}
+		return "month"
+	}
+	if len(f.Releases) > 2 {
 		return "month"
 	}
 	return "week"
@@ -226,6 +240,21 @@ func (s *Server) affiliations(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// people renders person search suggestions; their links keep the other
+// filters of the query.
+func (s *Server) people(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	term := q.Get("q")
+	q.Del("q")
+	found, err := s.m.SearchPeople(r.Context(), term, 15)
+	if err != nil {
+		s.log.Error("people", "error", err)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	s.render(w, r, "people.html", map[string]any{"Query": q, "Term": term, "People": found})
+}
+
 func (s *Server) render(w http.ResponseWriter, r *http.Request, name string, data any) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := s.tmpl.ExecuteTemplate(w, name, data); err != nil {
@@ -272,6 +301,15 @@ func (s *Server) apiTop(w http.ResponseWriter, r *http.Request) {
 	}
 	rows, err := s.m.Top(r.Context(), f, by, limit)
 	s.writeJSON(w, map[string]any{"filter": f, "by": by, "rows": rows}, err)
+}
+
+func (s *Server) apiPeople(w http.ResponseWriter, r *http.Request) {
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	if limit <= 0 || limit > 100 {
+		limit = 20
+	}
+	found, err := s.m.SearchPeople(r.Context(), r.URL.Query().Get("q"), limit)
+	s.writeJSON(w, map[string]any{"people": found}, err)
 }
 
 func (s *Server) apiTimeline(w http.ResponseWriter, r *http.Request) {
@@ -348,9 +386,27 @@ var funcs = template.FuncMap{
 		return rows[0].Value
 	},
 	"releaseLabel": func(f metrics.Filter) string {
-		if f.Release == "" || f.Release == "all" {
+		if len(f.Releases) == 0 {
 			return "all releases"
 		}
-		return f.Release
+		return strings.Join(f.Releases, ", ")
+	},
+	"releaseSummary": func(f metrics.Filter) string {
+		switch n := len(f.Releases); {
+		case n == 0:
+			return "All releases"
+		case n <= 2:
+			return strings.Join(f.Releases, ", ")
+		default:
+			return strconv.Itoa(n) + " releases"
+		}
+	},
+	"has": func(list []string, s string) bool {
+		for _, v := range list {
+			if v == s {
+				return true
+			}
+		}
+		return false
 	},
 }

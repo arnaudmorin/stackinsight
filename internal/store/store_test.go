@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"io/fs"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -40,8 +41,9 @@ func TestConcurrentOpen(t *testing.T) {
 	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM schema_migrations`).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
-	if n != 1 {
-		t.Errorf("%d migration rows, want 1", n)
+	files, _ := fs.Glob(migrations, "migrations/*.sql")
+	if n != len(files) {
+		t.Errorf("%d migration rows, want %d", n, len(files))
 	}
 	var mode string
 	s.DB.QueryRow(`PRAGMA journal_mode`).Scan(&mode)
