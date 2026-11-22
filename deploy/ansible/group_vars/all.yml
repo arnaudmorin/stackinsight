@@ -1,5 +1,5 @@
 # Public hostname. Create its A/AAAA records (tofu output) before the first run.
-stackinsight_domain: stackinsight.example.org
+stackinsight_domain: stackalytics.opensteak.fr
 
 stackinsight_data_dir: /srv/stackinsight      # SQLite database and backups, on the local disk
 stackinsight_install_dir: /opt/stackinsight   # synced source tree and compose project
