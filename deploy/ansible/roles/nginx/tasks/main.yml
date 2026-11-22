@@ -1,0 +1,128 @@
+- name: Install nginx and certbot
+  ansible.builtin.apt:
+    name:
+      - nginx
+      - certbot
+    state: present
+
+- name: Create the ACME and maintenance webroots
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0755"
+  loop:
+    - /var/www/letsencrypt
+    - /var/www/stackinsight-maint
+
+- name: Install the maintenance page
+  ansible.builtin.copy:
+    dest: /var/www/stackinsight-maint/50x.html
+    content: |
+      <!doctype html>
+      <html lang="en"><head><meta charset="utf-8"><title>stackinsight</title>
+      <meta name="viewport" content="width=device-width, initial-scale=1"></head>
+      <body style="font-family: system-ui, sans-serif; max-width: 40em; margin: 4em auto; padding: 0 16px">
+      <h1>stackinsight is restarting</h1><p>Please try again in a minute.</p></body></html>
+    mode: "0644"
+
+- name: Disable the default site
+  ansible.builtin.file:
+    path: /etc/nginx/sites-enabled/default
+    state: absent
+  notify: Reload nginx
+
+- name: Check for an existing certificate
+  ansible.builtin.stat:
+    path: "/etc/letsencrypt/live/{{ stackinsight_domain }}/fullchain.pem"
+  register: nginx_cert
+
+- name: Write the site (HTTPS only once a certificate exists)
+  ansible.builtin.template:
+    src: stackinsight.conf.j2
+    dest: /etc/nginx/sites-available/stackinsight.conf
+    mode: "0644"
+  vars:
+    nginx_tls: "{{ nginx_cert.stat.exists }}"
+  notify: Reload nginx
+
+- name: Enable the site
+  ansible.builtin.file:
+    src: /etc/nginx/sites-available/stackinsight.conf
+    dest: /etc/nginx/sites-enabled/stackinsight.conf
+    state: link
+  notify: Reload nginx
+
+- name: Start nginx
+  ansible.builtin.systemd_service:
+    name: nginx
+    enabled: true
+    state: started
+
+- name: Apply the nginx configuration before requesting a certificate
+  ansible.builtin.meta: flush_handlers
+
+- name: Obtain the Let's Encrypt certificate
+  when: not nginx_cert.stat.exists
+  block:
+    - name: Resolve the domain
+      ansible.builtin.command: getent ahostsv4 {{ stackinsight_domain | quote }}
+      register: nginx_dns
+      changed_when: false
+      failed_when: false
+
+    - name: Check that the domain points to this instance
+      ansible.builtin.assert:
+        that:
+          - public_ipv4 in nginx_dns.stdout
+        fail_msg: >-
+          {{ stackinsight_domain }} does not resolve to {{ public_ipv4 }} yet.
+          Create the A (and AAAA) records from "tofu output", wait for
+          propagation, then run the playbook again. The site is reachable
+          over plain HTTP meanwhile.
+        quiet: true
+
+    # No email: Let's Encrypt cannot send expiry warnings, so renewals rely
+    # on certbot.timer alone (check with `certbot renew --dry-run`).
+    - name: Request the certificate
+      ansible.builtin.command:
+        argv:
+          - certbot
+          - certonly
+          - --webroot
+          - --webroot-path
+          - /var/www/letsencrypt
+          - --domain
+          - "{{ stackinsight_domain }}"
+          - --register-unsafely-without-email
+          - --agree-tos
+          - --non-interactive
+        creates: "/etc/letsencrypt/live/{{ stackinsight_domain }}/fullchain.pem"
+
+    - name: Switch the site to HTTPS
+      ansible.builtin.template:
+        src: stackinsight.conf.j2
+        dest: /etc/nginx/sites-available/stackinsight.conf
+        mode: "0644"
+      vars:
+        nginx_tls: true
+      notify: Reload nginx
+
+- name: Create the certbot deploy hooks directory
+  ansible.builtin.file:
+    path: /etc/letsencrypt/renewal-hooks/deploy
+    state: directory
+    mode: "0755"
+
+- name: Reload nginx after certificate renewals
+  ansible.builtin.copy:
+    dest: /etc/letsencrypt/renewal-hooks/deploy/reload-nginx
+    content: |
+      #!/bin/sh
+      systemctl reload nginx
+    mode: "0755"
+
+- name: Enable the certbot renewal timer
+  ansible.builtin.systemd_service:
+    name: certbot.timer
+    enabled: true
+    state: started

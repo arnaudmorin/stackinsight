@@ -1,0 +1,31 @@
+{{define "head"}}<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{.Title}} · stackinsight</title>
+  <link rel="stylesheet" href="/static/app.css?v={{.Version}}">
+  <script src="/static/vendor/htmx.min.js" defer></script>
+  <script src="/static/vendor/echarts.min.js" defer></script>
+  <script src="/static/app.js?v={{.Version}}" defer></script>
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="/">stackinsight</a>
+  <nav>
+    <a href="/">Contributions</a>
+    <a href="/affiliations">Affiliation changes</a>
+  </nav>
+</header>
+{{end}}
+
+{{define "foot"}}
+<footer class="foot">
+  Data: <a href="https://review.opendev.org">review.opendev.org</a> (openstack/ and x/ projects),
+  affiliations from Stackalytics'
+  <a href="https://opendev.org/x/stackalytics/src/branch/master/etc/default_data.json">default_data.json</a>.
+  Only activity in Gerrit is counted.
+</footer>
+</body>
+</html>
+{{end}}

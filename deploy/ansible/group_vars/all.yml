@@ -1,0 +1,17 @@
+# Public hostname. Create its A/AAAA records (tofu output) before the first run.
+stackinsight_domain: stackinsight.example.org
+
+stackinsight_data_dir: /srv/stackinsight      # SQLite database and backups, on the local disk
+stackinsight_install_dir: /opt/stackinsight   # synced source tree and compose project
+
+# What the collector reads (see `stackinsight collect -h`).
+stackinsight_prefixes: "openstack/,x/"
+stackinsight_interval: 10m
+
+# Daily `stackinsight backup` copies kept in {{ stackinsight_data_dir }}/backup.
+# They protect against a corrupt database; losing the instance means a new
+# backfill from Gerrit.
+stackinsight_backup_keep: 2
+
+# uid of the "nonroot" user of the distroless image.
+stackinsight_container_uid: 65532

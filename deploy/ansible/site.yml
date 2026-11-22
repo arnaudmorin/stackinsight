@@ -1,0 +1,20 @@
+- name: Deploy stackinsight
+  hosts: stackinsight
+  become: true
+
+  pre_tasks:
+    - name: Check the required settings
+      ansible.builtin.assert:
+        that:
+          - stackinsight_domain != 'stackinsight.example.org'
+          - public_ipv4 is defined
+        fail_msg: >-
+          Set stackinsight_domain in group_vars/all.yml and generate the
+          inventory with tofu (deploy/tofu).
+        quiet: true
+
+  roles:
+    - base
+    - docker
+    - stackinsight
+    - nginx

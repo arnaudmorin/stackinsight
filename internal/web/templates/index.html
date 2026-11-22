@@ -1,0 +1,113 @@
+{{template "head" .}}
+<form id="filters" class="filters" action="/" method="get"
+      hx-get="/" hx-target="#main" hx-select="#main" hx-swap="outerHTML"
+      hx-push-url="true" hx-trigger="change, submit" hx-indicator="#main">
+  <label>Metric
+    <select name="metric">
+      {{range .Metrics}}<option value="{{.ID}}"{{if eq .ID $.Metric.ID}} selected{{end}}>{{.Label}}</option>{{end}}
+    </select>
+  </label>
+  <label>Release
+    <select name="release">
+      <option value="all"{{if eq .Filter.Release "all"}} selected{{end}}>All releases</option>
+      {{range .Releases}}<option value="{{.Name}}"{{if eq .Name $.Filter.Release}} selected{{end}}>{{.Name}}</option>{{end}}
+    </select>
+  </label>
+  <label>Namespace
+    <select name="namespace">
+      <option value="">openstack/ and x/</option>
+      <option value="openstack"{{if eq .Filter.Namespace "openstack"}} selected{{end}}>openstack/</option>
+      <option value="x"{{if eq .Filter.Namespace "x"}} selected{{end}}>x/</option>
+    </select>
+  </label>
+  <label>Project
+    <input name="project" list="projects" value="{{.Filter.Project}}" placeholder="any project" autocomplete="off">
+  </label>
+  <label>Company
+    <input name="company" list="companies" value="{{.Filter.Company}}" placeholder="any company" autocomplete="off">
+  </label>
+  {{if .Filter.Person}}<input type="hidden" name="person" value="{{.Filter.Person}}">{{end}}
+  <noscript><button type="submit">Apply</button></noscript>
+  <datalist id="projects">{{range .Projects}}<option value="{{.}}">{{end}}</datalist>
+  <datalist id="companies">{{range .Companies}}<option value="{{.}}">{{end}}</datalist>
+</form>
+
+<main id="main">
+  <div class="heading">
+    <h1>{{.Title}}</h1>
+    <p class="sub">{{.Metric.Label}} · {{releaseLabel .Filter}}</p>
+    <div class="chips">
+      {{if .Filter.Person}}<a class="chip" href="{{set .Query "person" ""}}" title="Remove filter">person: {{.PersonName}} ✕</a>{{end}}
+      {{if .Filter.Company}}<a class="chip" href="{{set .Query "company" ""}}" title="Remove filter">company: {{.Filter.Company}} ✕</a>{{end}}
+      {{if .Filter.Project}}<a class="chip" href="{{set .Query "project" ""}}" title="Remove filter">project: {{.Filter.Project}} ✕</a>{{end}}
+      {{if .Filter.Namespace}}<a class="chip" href="{{set .Query "namespace" ""}}" title="Remove filter">namespace: {{.Filter.Namespace}}/ ✕</a>{{end}}
+    </div>
+  </div>
+
+  <section class="tiles">
+    <div class="tile"><div class="tile-value">{{num .Summary.Value}}</div><div class="tile-label">{{.Metric.Label}}</div></div>
+    <div class="tile"><div class="tile-value">{{num .Summary.People}}</div><div class="tile-label">Contributors</div></div>
+    <div class="tile"><div class="tile-value">{{num .Summary.Companies}}</div><div class="tile-label">Companies</div></div>
+    <div class="tile"><div class="tile-value">{{num .Summary.Projects}}</div><div class="tile-label">Projects</div></div>
+  </section>
+
+  {{if eq .Summary.Value 0}}
+  <p class="empty">No activity matches these filters yet.</p>
+  {{else}}
+  <section class="grid2">
+    <figure class="card">
+      <figcaption>{{.Metric.Label}} over time</figcaption>
+      <div id="chart-timeline" class="chart" role="img" aria-label="{{.Metric.Label}} over time"></div>
+    </figure>
+    {{if not .Filter.Company}}
+    <figure class="card">
+      <figcaption>{{.Metric.Label}} by company</figcaption>
+      <div id="chart-companies" class="chart" role="img" aria-label="{{.Metric.Label}} by company"></div>
+    </figure>
+    {{end}}
+  </section>
+
+  <section class="grid3">
+    {{if not .Filter.Company}}
+    <div class="card">
+      <h2>Companies</h2>
+      {{template "table" dict3 .Query "company" .TopCompanies .Summary.Value}}
+    </div>
+    {{end}}
+    {{if not .Filter.Person}}
+    <div class="card">
+      <h2>People</h2>
+      {{template "table" dict3 .Query "person" .TopPeople .Summary.Value}}
+    </div>
+    {{end}}
+    {{if not .Filter.Project}}
+    <div class="card">
+      <h2>Projects</h2>
+      {{template "table" dict3 .Query "project" .TopProjects .Summary.Value}}
+    </div>
+    {{end}}
+  </section>
+  {{end}}
+  <script type="application/json" id="chart-data">{{.ChartJSON}}</script>
+</main>
+{{template "foot" .}}
+
+{{define "table"}}
+{{$max := first .Rows}}
+<table class="rank">
+  <thead><tr><th>#</th><th>Name</th><th class="num">Value</th><th class="num">Share</th></tr></thead>
+  <tbody>
+  {{range $i, $r := .Rows}}
+    <tr>
+      <td class="pos">{{inc $i}}</td>
+      <td class="name">
+        <a href="{{set $.Query $.Param $r.Key}}">{{$r.Name}}</a>
+        <span class="meter"><span style="width: {{bar $r.Value $max}}%"></span></span>
+      </td>
+      <td class="num">{{num $r.Value}}</td>
+      <td class="num muted">{{pct $r.Value $.Total}}</td>
+    </tr>
+  {{end}}
+  </tbody>
+</table>
+{{end}}

@@ -1,0 +1,65 @@
+- name: Create the install directory
+  ansible.builtin.file:
+    path: "{{ stackinsight_install_dir }}"
+    state: directory
+    mode: "0755"
+
+- name: Create the data directories (owned by the container user)
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ stackinsight_container_uid }}"
+    group: "{{ stackinsight_container_uid }}"
+    mode: "0750"
+  loop:
+    - "{{ stackinsight_data_dir }}"
+    - "{{ stackinsight_data_dir }}/backup"
+
+- name: Sync the source tree
+  ansible.posix.synchronize:
+    src: "{{ playbook_dir }}/../../"
+    dest: "{{ stackinsight_install_dir }}/src/"
+    delete: true
+    rsync_opts:
+      - --exclude=.git
+      - --exclude=*.db
+      - --exclude=*.db-*
+      - --exclude=deploy/tofu
+      - --exclude=deploy/ansible
+      - --chown=root:root
+      - --chmod=Du=rwx,Dgo=rx,Fu=rw,Fgo=r
+  notify: Rebuild stackinsight
+
+- name: Write the compose environment
+  ansible.builtin.copy:
+    dest: "{{ stackinsight_install_dir }}/src/deploy/docker/.env"
+    content: |
+      STACKINSIGHT_DATA_DIR={{ stackinsight_data_dir }}
+      STACKINSIGHT_PREFIXES={{ stackinsight_prefixes }}
+      STACKINSIGHT_INTERVAL={{ stackinsight_interval }}
+    mode: "0644"
+  notify: Rebuild stackinsight
+
+# Builds the image only when it does not exist yet; source changes go
+# through the handler.
+- name: Start the collector and the web server
+  community.docker.docker_compose_v2:
+    project_src: "{{ stackinsight_install_dir }}/src/deploy/docker"
+    build: policy
+    state: present
+
+- name: Install the backup units
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    mode: "0644"
+  loop:
+    - stackinsight-backup.service
+    - stackinsight-backup.timer
+
+- name: Enable the daily backup
+  ansible.builtin.systemd_service:
+    name: stackinsight-backup.timer
+    enabled: true
+    state: started
+    daemon_reload: true

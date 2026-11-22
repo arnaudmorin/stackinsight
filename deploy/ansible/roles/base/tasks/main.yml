@@ -1,0 +1,49 @@
+- name: Upgrade packages
+  ansible.builtin.apt:
+    update_cache: true
+    cache_valid_time: 3600
+    upgrade: dist
+
+- name: Install base packages
+  ansible.builtin.apt:
+    name:
+      - unattended-upgrades
+      - chrony
+      - fail2ban
+      - ufw
+      - rsync
+      - curl
+      - jq
+    state: present
+
+- name: Enable unattended security upgrades
+  ansible.builtin.copy:
+    dest: /etc/apt/apt.conf.d/20auto-upgrades
+    content: |
+      APT::Periodic::Update-Package-Lists "1";
+      APT::Periodic::Unattended-Upgrade "1";
+    mode: "0644"
+
+- name: Enable fail2ban and chrony
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    enabled: true
+    state: started
+  loop:
+    - fail2ban
+    - chrony
+
+# Second layer behind the OpenStack security group. Docker only publishes the
+# dashboard on 127.0.0.1, so Docker bypassing ufw does not expose anything.
+- name: Allow SSH, HTTP and HTTPS
+  community.general.ufw:
+    rule: allow
+    port: "{{ item }}"
+    proto: tcp
+  loop: ["22", "80", "443"]
+
+- name: Enable the firewall, deny other incoming traffic
+  community.general.ufw:
+    state: enabled
+    policy: deny
+    direction: incoming

@@ -1,0 +1,25 @@
+{{template "head" .}}
+<main id="main">
+  <div class="heading">
+    <h1>Affiliation changes</h1>
+    <p class="sub">The most recent company changes recorded in default_data.json</p>
+  </div>
+  <div class="card">
+    <table class="rank">
+      <thead><tr><th>Date</th><th>Person</th><th>From</th><th>To</th></tr></thead>
+      <tbody>
+      {{range .Changes}}
+        <tr>
+          <td class="muted">{{.Date.Format "2006-01-02"}}</td>
+          <td><a href="/?release=all&amp;person={{.Key}}">{{.Person}}</a></td>
+          <td>{{.From}}</td>
+          <td>{{.To}}</td>
+        </tr>
+      {{else}}
+        <tr><td colspan="4" class="empty">No affiliation data loaded yet.</td></tr>
+      {{end}}
+      </tbody>
+    </table>
+  </div>
+</main>
+{{template "foot" .}}

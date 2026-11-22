@@ -1,0 +1,144 @@
+package web
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"stackinsight/internal/metrics"
+	"stackinsight/internal/store"
+)
+
+func newServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	s, err := store.Open(filepath.Join(t.TempDir(), "w.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	now := time.Now().UTC()
+	for i, e := range []struct{ kind, person, name, company, project string }{
+		{"commit", "p:1", "Ann <script>", "Red Hat", "openstack/nova"},
+		{"commit", "a:2", "Bob", "OVH", "x/tool"},
+		{"review", "a:2", "Bob", "OVH", "openstack/nova"},
+	} {
+		ns := strings.SplitN(e.project, "/", 2)[0]
+		if _, err := s.DB.Exec(`INSERT INTO events (kind, date, release, project, namespace, branch,
+			person_key, person_name, company, change, value, loc) VALUES (?, ?, 'Current', ?, ?, 'master', ?, ?, ?, ?, 2, 10)`,
+			e.kind, now.Add(-time.Duration(i)*time.Hour).Unix(), e.project, ns, e.person, e.name, e.company, i); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.DB.Exec(`INSERT INTO releases (name, end_date) VALUES ('Current', ?), ('Old', 0)`, now.AddDate(0, 3, 0).Unix())
+	s.DB.Exec(`INSERT INTO people (id, name) VALUES (1, 'Ann')`)
+	s.DB.Exec(`INSERT INTO stints (person_id, seq, company, end_date) VALUES (1, 0, 'IBM', 1500000000), (1, 1, 'Red Hat', NULL)`)
+
+	srv, err := New(metrics.New(s.DB))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv)
+	t.Cleanup(ts.Close)
+	return ts
+}
+
+func get(t *testing.T, url string) (int, string, http.Header) {
+	t.Helper()
+	resp, err := http.Get(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(b), resp.Header
+}
+
+func TestIndex(t *testing.T) {
+	ts := newServer(t)
+	code, body, h := get(t, ts.URL+"/")
+	if code != 200 {
+		t.Fatalf("GET / = %d: %s", code, body)
+	}
+	for _, want := range []string{"OpenStack contributions", "Red Hat", "OVH", "openstack/nova", "chart-data",
+		`<option value="Current" selected>`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("GET / does not contain %q", want)
+		}
+	}
+	if strings.Contains(body, "Ann <script>") {
+		t.Error("person name not escaped")
+	}
+	if !strings.Contains(h.Get("Content-Security-Policy"), "script-src 'self'") {
+		t.Error("missing CSP")
+	}
+
+	// Filtered views: company, person, metric.
+	_, body, _ = get(t, ts.URL+"/?company=OVH&metric=reviews")
+	if !strings.Contains(body, "company: OVH") || !strings.Contains(body, "<h1>OVH</h1>") {
+		t.Error("company filter not shown")
+	}
+	_, body, _ = get(t, ts.URL+"/?person=p:1&release=all")
+	if !strings.Contains(body, "person: Ann") {
+		t.Error("person filter not shown")
+	}
+	// Links keep the other filters.
+	if !strings.Contains(body, "release=all") {
+		t.Error("links lose the release filter")
+	}
+	code, _, _ = get(t, ts.URL+"/?from=not-a-date")
+	if code != 400 {
+		t.Errorf("bad date: %d", code)
+	}
+	code, body, _ = get(t, ts.URL+"/?company=Nobody")
+	if code != 200 || !strings.Contains(body, "No activity matches") {
+		t.Errorf("empty result: %d", code)
+	}
+}
+
+func TestAPI(t *testing.T) {
+	ts := newServer(t)
+	_, body, _ := get(t, ts.URL+"/api/v1/top?by=company&metric=commits")
+	var top struct {
+		Rows []metrics.Row `json:"rows"`
+	}
+	if err := json.Unmarshal([]byte(body), &top); err != nil {
+		t.Fatal(err, body)
+	}
+	if len(top.Rows) != 2 {
+		t.Errorf("top companies: %+v", top.Rows)
+	}
+
+	_, body, _ = get(t, ts.URL+"/api/v1/summary?metric=reviews")
+	if !strings.Contains(body, `"value":1`) {
+		t.Errorf("summary: %s", body)
+	}
+	_, body, _ = get(t, ts.URL+"/api/v1/timeline?bucket=day&release=all")
+	if !strings.Contains(body, `"points":[{`) {
+		t.Errorf("timeline: %s", body)
+	}
+	code, _, _ := get(t, ts.URL+"/api/v1/top?by=nonsense")
+	if code != 400 {
+		t.Errorf("bad grouping: %d", code)
+	}
+}
+
+func TestAffiliationsAndStatic(t *testing.T) {
+	ts := newServer(t)
+	code, body, _ := get(t, ts.URL+"/affiliations")
+	if code != 200 || !strings.Contains(body, "IBM") || !strings.Contains(body, "person=p%3a1") {
+		t.Errorf("affiliations: %d\n%s", code, body[strings.Index(body, "<tbody>"):])
+	}
+	for _, p := range []string{"/static/app.css", "/static/app.js", "/static/vendor/htmx.min.js", "/static/vendor/echarts.min.js", "/healthz"} {
+		if code, _, _ := get(t, ts.URL+p); code != 200 {
+			t.Errorf("GET %s = %d", p, code)
+		}
+	}
+	if code, _, _ := get(t, ts.URL+"/nope"); code != 404 {
+		t.Errorf("GET /nope = %d", code)
+	}
+}

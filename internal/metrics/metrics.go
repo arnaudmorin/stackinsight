@@ -1,0 +1,469 @@
+// Package metrics answers aggregate questions over the events table.
+package metrics
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Metric is one measurable quantity.
+type Metric struct {
+	ID    string
+	Label string
+	kind  string
+	expr  string
+	where string
+}
+
+// Metrics, in display order. The first one is the default.
+var Metrics = []Metric{
+	{ID: "commits", Label: "Commits", kind: "commit", expr: "COUNT(*)"},
+	{ID: "loc", Label: "Lines of code", kind: "commit", expr: "COALESCE(SUM(loc), 0)"},
+	{ID: "reviews", Label: "Reviews", kind: "review", expr: "COUNT(*)"},
+	{ID: "core_reviews", Label: "Core reviews (±2)", kind: "review", expr: "COUNT(*)", where: "ABS(value) = 2"},
+	{ID: "approvals", Label: "Approvals", kind: "approve", expr: "COUNT(*)"},
+	{ID: "patchsets", Label: "Patch sets", kind: "patchset", expr: "COUNT(*)"},
+}
+
+// MetricByID returns the metric, or the default one.
+func MetricByID(id string) Metric {
+	for _, m := range Metrics {
+		if m.ID == id {
+			return m
+		}
+	}
+	return Metrics[0]
+}
+
+// Filter restricts the events taken into account.
+type Filter struct {
+	Metric    string
+	Release   string // "" or "all" for every release
+	From, To  time.Time
+	Namespace string
+	Project   string
+	Branch    string
+	Company   string
+	Person    string // person_key
+}
+
+// MarshalJSON outputs only the filters that are set.
+func (f Filter) MarshalJSON() ([]byte, error) {
+	m := map[string]string{"metric": MetricByID(f.Metric).ID}
+	for k, v := range map[string]string{"release": f.Release, "namespace": f.Namespace,
+		"project": f.Project, "branch": f.Branch, "company": f.Company, "person": f.Person} {
+		if v != "" {
+			m[k] = v
+		}
+	}
+	if !f.From.IsZero() {
+		m["from"] = f.From.Format("2006-01-02")
+	}
+	if !f.To.IsZero() {
+		m["to"] = f.To.Format("2006-01-02")
+	}
+	return json.Marshal(m)
+}
+
+func (f Filter) where() (string, []any) {
+	m := MetricByID(f.Metric)
+	conds := []string{"kind = ?"}
+	args := []any{m.kind}
+	if m.where != "" {
+		conds = append(conds, m.where)
+	}
+	add := func(cond string, v any) {
+		conds = append(conds, cond)
+		args = append(args, v)
+	}
+	if f.Release != "" && f.Release != "all" {
+		add("release = ?", f.Release)
+	}
+	if !f.From.IsZero() {
+		add("date >= ?", f.From.Unix())
+	}
+	if !f.To.IsZero() {
+		add("date < ?", f.To.Unix())
+	}
+	if f.Namespace != "" {
+		add("namespace = ?", f.Namespace)
+	}
+	if f.Project != "" {
+		add("project = ?", f.Project)
+	}
+	if f.Branch != "" {
+		add("branch = ?", f.Branch)
+	}
+	if f.Company != "" {
+		add("company = ?", f.Company)
+	}
+	if f.Person != "" {
+		add("person_key = ?", f.Person)
+	}
+	return strings.Join(conds, " AND "), args
+}
+
+// Engine runs queries and caches their results until the data changes.
+type Engine struct {
+	db *sql.DB
+
+	mu      sync.Mutex
+	version string
+	checked time.Time
+	cache   map[string][]byte
+}
+
+func New(db *sql.DB) *Engine {
+	return &Engine{db: db, cache: map[string][]byte{}}
+}
+
+// Version returns the current data version (checked at most every 10s).
+func (e *Engine) Version(ctx context.Context) string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if time.Since(e.checked) < 10*time.Second {
+		return e.version
+	}
+	var v string
+	if err := e.db.QueryRowContext(ctx, `SELECT value FROM sync_state WHERE key = 'data_version'`).Scan(&v); err != nil {
+		v = ""
+	}
+	if v != e.version {
+		e.cache = map[string][]byte{}
+		e.version = v
+	}
+	e.checked = time.Now()
+	return v
+}
+
+func cached[T any](ctx context.Context, e *Engine, key string, fn func() (T, error)) (T, error) {
+	e.Version(ctx)
+	e.mu.Lock()
+	b, ok := e.cache[key]
+	e.mu.Unlock()
+	var out T
+	if ok && json.Unmarshal(b, &out) == nil {
+		return out, nil
+	}
+	out, err := fn()
+	if err != nil {
+		return out, err
+	}
+	if b, err := json.Marshal(out); err == nil {
+		e.mu.Lock()
+		if len(e.cache) > 5000 {
+			e.cache = map[string][]byte{}
+		}
+		e.cache[key] = b
+		e.mu.Unlock()
+	}
+	return out, nil
+}
+
+func cacheKey(parts ...any) string {
+	b, _ := json.Marshal(parts)
+	return string(b)
+}
+
+// Row is one line of a ranking.
+type Row struct {
+	Key   string `json:"key"`
+	Name  string `json:"name"`
+	Value int64  `json:"value"`
+}
+
+// Groupings for Top.
+const (
+	ByCompany = "company"
+	ByPerson  = "person"
+	ByProject = "project"
+	ByRelease = "release"
+)
+
+// Top ranks companies, people, projects or releases by the filter's metric.
+// limit <= 0 returns every row.
+func (e *Engine) Top(ctx context.Context, f Filter, by string, limit int) ([]Row, error) {
+	return cached(ctx, e, cacheKey("top", f, by, limit), func() ([]Row, error) {
+		var key, name string
+		switch by {
+		case ByCompany:
+			key, name = "company", "company"
+		case ByPerson:
+			key, name = "person_key", "MAX(person_name)"
+		case ByProject:
+			key, name = "project", "project"
+		case ByRelease:
+			key, name = "release", "release"
+		default:
+			return nil, fmt.Errorf("unknown grouping %q", by)
+		}
+		where, args := f.where()
+		q := fmt.Sprintf(`SELECT %s, %s, %s AS v FROM events WHERE %s GROUP BY %s HAVING v > 0 ORDER BY v DESC, 1`,
+			key, name, MetricByID(f.Metric).expr, where, key)
+		if limit > 0 {
+			q += fmt.Sprintf(" LIMIT %d", limit)
+		}
+		return queryRows(ctx, e.db, q, args...)
+	})
+}
+
+func queryRows(ctx context.Context, db *sql.DB, q string, args ...any) ([]Row, error) {
+	rows, err := db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Row{}
+	for rows.Next() {
+		var r Row
+		if err := rows.Scan(&r.Key, &r.Name, &r.Value); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// Summary gives the headline numbers for a filter.
+type Summary struct {
+	Value     int64 `json:"value"`
+	People    int64 `json:"people"`
+	Companies int64 `json:"companies"`
+	Projects  int64 `json:"projects"`
+}
+
+func (e *Engine) Summary(ctx context.Context, f Filter) (Summary, error) {
+	return cached(ctx, e, cacheKey("summary", f), func() (Summary, error) {
+		where, args := f.where()
+		var s Summary
+		err := e.db.QueryRowContext(ctx, fmt.Sprintf(`SELECT %s, COUNT(DISTINCT person_key),
+			COUNT(DISTINCT company), COUNT(DISTINCT project) FROM events WHERE %s`,
+			MetricByID(f.Metric).expr, where), args...).Scan(&s.Value, &s.People, &s.Companies, &s.Projects)
+		return s, err
+	})
+}
+
+// Point is one bucket of a timeline.
+type Point struct {
+	Bucket string `json:"bucket"`
+	Value  int64  `json:"value"`
+}
+
+// Timeline buckets the metric by "day", "week" or "month".
+func (e *Engine) Timeline(ctx context.Context, f Filter, bucket string) ([]Point, error) {
+	return cached(ctx, e, cacheKey("timeline", f, bucket), func() ([]Point, error) {
+		format := "%Y-%m"
+		switch bucket {
+		case "day":
+			format = "%Y-%m-%d"
+		case "week":
+			format = "%Y-W%W"
+		}
+		where, args := f.where()
+		rows, err := e.db.QueryContext(ctx, fmt.Sprintf(`SELECT strftime('%s', date, 'unixepoch') AS b, %s
+			FROM events WHERE %s GROUP BY b ORDER BY b`, format, MetricByID(f.Metric).expr, where), args...)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		got := []Point{}
+		for rows.Next() {
+			var p Point
+			if err := rows.Scan(&p.Bucket, &p.Value); err != nil {
+				return nil, err
+			}
+			got = append(got, p)
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		return fillGaps(got, bucket), nil
+	})
+}
+
+// bucketOf formats t like the SQLite strftime used for each bucket size
+// (%W: week of the year, weeks start on Monday, days before the first
+// Monday are in week 00).
+func bucketOf(t time.Time, bucket string) string {
+	switch bucket {
+	case "day":
+		return t.Format("2006-01-02")
+	case "week":
+		monday0 := (int(t.Weekday()) + 6) % 7
+		return fmt.Sprintf("%d-W%02d", t.Year(), (t.YearDay()-1+7-monday0)/7)
+	default:
+		return t.Format("2006-01")
+	}
+}
+
+// fillGaps adds zero points for empty buckets between the first and the
+// last one, so that bars stay evenly spaced in time.
+func fillGaps(points []Point, bucket string) []Point {
+	if len(points) < 2 {
+		return points
+	}
+	layout, step := "2006-01", func(t time.Time) time.Time { return t.AddDate(0, 1, 0) }
+	switch bucket {
+	case "day":
+		layout, step = "2006-01-02", func(t time.Time) time.Time { return t.AddDate(0, 0, 1) }
+	case "week":
+		step = func(t time.Time) time.Time { return t.AddDate(0, 0, 1) }
+	}
+	values := map[string]int64{}
+	for _, p := range points {
+		values[p.Bucket] = p.Value
+	}
+	var start time.Time
+	if bucket == "week" {
+		// Walk days and emit each new week label once.
+		var y, w int
+		fmt.Sscanf(points[0].Bucket, "%d-W%d", &y, &w)
+		start = time.Date(y, 1, 1, 0, 0, 0, 0, time.UTC).AddDate(0, 0, 7*w-7)
+	} else {
+		var err error
+		if start, err = time.Parse(layout, points[0].Bucket); err != nil {
+			return points
+		}
+	}
+	last := points[len(points)-1].Bucket
+	out := []Point{}
+	seen := map[string]bool{}
+	for t := start; len(out) < 100000; t = step(t) {
+		b := bucketOf(t, bucket)
+		if b < points[0].Bucket || seen[b] {
+			continue
+		}
+		seen[b] = true
+		out = append(out, Point{Bucket: b, Value: values[b]})
+		if b == last {
+			break
+		}
+	}
+	return out
+}
+
+// Release is a release name with its end date.
+type Release struct {
+	Name string    `json:"name"`
+	End  time.Time `json:"end"`
+}
+
+// Releases returns releases that have events, most recent first.
+func (e *Engine) Releases(ctx context.Context) ([]Release, error) {
+	return cached(ctx, e, "releases", func() ([]Release, error) {
+		rows, err := e.db.QueryContext(ctx, `SELECT name, end_date FROM releases
+			WHERE name IN (SELECT DISTINCT release FROM events) ORDER BY end_date DESC`)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		out := []Release{}
+		for rows.Next() {
+			var r Release
+			var end int64
+			if err := rows.Scan(&r.Name, &end); err != nil {
+				return nil, err
+			}
+			r.End = time.Unix(end, 0).UTC()
+			out = append(out, r)
+		}
+		return out, rows.Err()
+	})
+}
+
+// CurrentRelease is the release containing now, or the latest with events.
+func (e *Engine) CurrentRelease(ctx context.Context) (string, error) {
+	rels, err := e.Releases(ctx)
+	if err != nil || len(rels) == 0 {
+		return "", err
+	}
+	now := time.Now()
+	current := rels[0].Name
+	for _, r := range rels {
+		if r.End.After(now) {
+			current = r.Name
+		}
+	}
+	return current, nil
+}
+
+// Names lists distinct values of a column for filter suggestions.
+func (e *Engine) Names(ctx context.Context, column string) ([]string, error) {
+	switch column {
+	case "company", "project", "namespace", "branch":
+	default:
+		return nil, fmt.Errorf("unknown column %q", column)
+	}
+	return cached(ctx, e, cacheKey("names", column), func() ([]string, error) {
+		rows, err := e.db.QueryContext(ctx, fmt.Sprintf(`SELECT DISTINCT %s FROM events ORDER BY 1`, column))
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		out := []string{}
+		for rows.Next() {
+			var s string
+			if err := rows.Scan(&s); err != nil {
+				return nil, err
+			}
+			out = append(out, s)
+		}
+		return out, rows.Err()
+	})
+}
+
+// PersonName returns the display name of a person key ("" if unknown).
+func (e *Engine) PersonName(ctx context.Context, key string) string {
+	name, _ := cached(ctx, e, cacheKey("person", key), func() (string, error) {
+		var n string
+		err := e.db.QueryRowContext(ctx, `SELECT person_name FROM events WHERE person_key = ? LIMIT 1`, key).Scan(&n)
+		if err == sql.ErrNoRows {
+			return "", nil
+		}
+		return n, err
+	})
+	return name
+}
+
+// AffiliationChange is a company change from default_data.
+type AffiliationChange struct {
+	Person string    `json:"person"`
+	Key    string    `json:"key"`
+	From   string    `json:"from"`
+	To     string    `json:"to"`
+	Date   time.Time `json:"date"`
+}
+
+// AffiliationChanges lists company changes, most recent first.
+func (e *Engine) AffiliationChanges(ctx context.Context, limit int) ([]AffiliationChange, error) {
+	return cached(ctx, e, cacheKey("affiliation", limit), func() ([]AffiliationChange, error) {
+		rows, err := e.db.QueryContext(ctx, `
+			SELECT p.name, p.id, a.company, b.company, a.end_date
+			FROM stints a
+			JOIN stints b ON b.person_id = a.person_id AND b.seq = a.seq + 1
+			JOIN people p ON p.id = a.person_id
+			WHERE a.end_date IS NOT NULL AND a.company != b.company
+			ORDER BY a.end_date DESC LIMIT ?`, limit)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		out := []AffiliationChange{}
+		for rows.Next() {
+			var c AffiliationChange
+			var id, end int64
+			if err := rows.Scan(&c.Person, &id, &c.From, &c.To, &end); err != nil {
+				return nil, err
+			}
+			c.Key = fmt.Sprintf("p:%d", id)
+			c.Date = time.Unix(end, 0).UTC()
+			out = append(out, c)
+		}
+		return out, rows.Err()
+	})
+}

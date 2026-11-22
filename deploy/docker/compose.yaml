@@ -1,0 +1,36 @@
+# Run from deploy/docker:  docker compose up -d --build
+# Data lives in STACKINSIGHT_DATA_DIR (default /srv/stackinsight), which must
+# be writable by uid 65532 (the image's "nonroot" user).
+name: stackinsight
+
+x-common: &common
+  image: stackinsight:local
+  restart: unless-stopped
+  volumes:
+    # Read-write for both: SQLite readers in WAL mode need the -shm file.
+    - ${STACKINSIGHT_DATA_DIR:-/srv/stackinsight}:/data
+  environment: &env
+    STACKINSIGHT_DB: /data/stackinsight.db
+
+services:
+  collector:
+    <<: *common
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    command: ["collect"]
+    environment:
+      <<: *env
+      STACKINSIGHT_PREFIXES: ${STACKINSIGHT_PREFIXES:-openstack/,x/}
+      STACKINSIGHT_INTERVAL: ${STACKINSIGHT_INTERVAL:-10m}
+
+  web:
+    <<: *common
+    command: ["serve"]
+    environment:
+      <<: *env
+      STACKINSIGHT_LISTEN: 0.0.0.0:8080
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      - collector

@@ -1,0 +1,6 @@
+docker_daemon_config:
+  log-driver: local
+  log-opts:
+    max-size: 50m
+    max-file: "5"
+  live-restore: true

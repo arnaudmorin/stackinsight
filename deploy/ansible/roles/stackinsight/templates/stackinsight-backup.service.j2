@@ -1,0 +1,13 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Back up the stackinsight database
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory={{ stackinsight_install_dir }}/src/deploy/docker
+# VACUUM INTO writes a consistent copy while the collector and the web keep running.
+ExecStart=/bin/sh -c 'docker compose run --rm --no-deps -T web backup -out /data/backup/stackinsight-$(date -u +%%Y%%m%%dT%%H%%M%%SZ).db'
+ExecStartPost=/bin/sh -c 'ls -1t {{ stackinsight_data_dir }}/backup/stackinsight-*.db | tail -n +{{ stackinsight_backup_keep + 1 }} | xargs -r rm -f --'
+Nice=10

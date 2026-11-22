@@ -1,0 +1,5 @@
+- name: Rebuild stackinsight
+  community.docker.docker_compose_v2:
+    project_src: "{{ stackinsight_install_dir }}/src/deploy/docker"
+    build: always
+    state: present

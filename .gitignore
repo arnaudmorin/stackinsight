@@ -1,0 +1,22 @@
+# Local databases
+*.db
+*.db-shm
+*.db-wal
+
+# Build output
+/stackinsight
+/dist/
+
+# OpenTofu working directory and transient plans (the encrypted state is committed)
+deploy/tofu/.terraform/
+deploy/tofu/*.tfplan
+deploy/tofu/plan.bin
+
+# Generated on the server by Ansible
+deploy/docker/.env
+
+# Never commit cloud credentials
+*openrc*.sh
+
+# Local Python virtualenvs (e.g. for Ansible)
+.venv/
