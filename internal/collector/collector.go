@@ -102,29 +102,52 @@ func (c *Collector) RunOnce(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("incremental sync: %w", err)
 	}
+	resolver, dataHash, dataChanged, err := c.defaultData(ctx)
+	if err != nil {
+		return fmt.Errorf("default data: %w", err)
+	}
+	// Show data as soon as possible: when events were never built (first
+	// start) or affiliations changed, rebuild before the backfill, which
+	// can take the whole cycle budget.
+	last, _ := c.s.State(ctx, "events_rebuilt_at")
+	if last == "" || dataChanged {
+		if err := c.rebuild(ctx, resolver, dataHash); err != nil {
+			return err
+		}
+		changed = 0
+	}
+
 	backfilled, done, err := c.backfill(ctx)
 	if err != nil {
 		return fmt.Errorf("backfill: %w", err)
 	}
 	changed += backfilled
 
-	resolver, dataChanged, err := c.defaultData(ctx)
-	if err != nil {
-		return fmt.Errorf("default data: %w", err)
-	}
-
-	last, _ := c.s.State(ctx, "events_rebuilt_at")
+	last, _ = c.s.State(ctx, "events_rebuilt_at")
 	lastAt, _ := strconv.ParseInt(last, 10, 64)
-	due := done || time.Since(time.Unix(lastAt, 0)) >= c.cfg.RebuildEvery
-	if dataChanged || (changed > 0 && due) || last == "" {
-		stats, err := events.Rebuild(ctx, c.s, resolver, c.cfg.Events)
-		if err != nil {
-			return err
-		}
-		c.s.SetState(ctx, "events_rebuilt_at", strconv.FormatInt(time.Now().Unix(), 10))
-		c.log.Info("events rebuilt", "events", stats.Events, "robots", stats.Robots, "took", stats.Duration.Round(time.Millisecond))
+	var noEvents bool
+	if err := c.s.DB.QueryRowContext(ctx, `SELECT NOT EXISTS (SELECT 1 FROM events)`).Scan(&noEvents); err != nil {
+		return err
+	}
+	due := done || noEvents || time.Since(time.Unix(lastAt, 0)) >= c.cfg.RebuildEvery
+	if changed > 0 && due {
+		return c.rebuild(ctx, resolver, dataHash)
 	}
 	return nil
+}
+
+// rebuild recomputes the events, then records which default data they
+// were built with (only on success, so a failed rebuild is retried).
+func (c *Collector) rebuild(ctx context.Context, r *affiliation.Resolver, dataHash string) error {
+	stats, err := events.Rebuild(ctx, c.s, r, c.cfg.Events)
+	if err != nil {
+		return err
+	}
+	if err := c.s.SetState(ctx, "default_data_sha256", dataHash); err != nil {
+		return err
+	}
+	c.log.Info("events rebuilt", "events", stats.Events, "robots", stats.Robots, "took", stats.Duration.Round(time.Millisecond))
+	return c.s.SetState(ctx, "events_rebuilt_at", strconv.FormatInt(time.Now().Unix(), 10))
 }
 
 func (c *Collector) syncProjects(ctx context.Context) error {
@@ -286,27 +309,27 @@ func (c *Collector) backfillProject(ctx context.Context, project, state string, 
 	return saved, false, nil
 }
 
-// defaultData loads default_data.json and reports whether it changed since
-// the last events rebuild.
-func (c *Collector) defaultData(ctx context.Context) (*affiliation.Resolver, bool, error) {
+// defaultData loads default_data.json and reports whether it differs from
+// the one the current events were built with.
+func (c *Collector) defaultData(ctx context.Context) (*affiliation.Resolver, string, bool, error) {
 	b, err := c.readDefaultData(ctx)
 	if err != nil {
-		return nil, false, err
+		return nil, "", false, err
 	}
 	d, err := affiliation.Parse(b)
 	if err != nil {
-		return nil, false, err
+		return nil, "", false, err
 	}
 	sum := sha256.Sum256(b)
 	hash := hex.EncodeToString(sum[:])
-	prev, _ := c.s.State(ctx, "default_data_sha256")
+	prev, err := c.s.State(ctx, "default_data_sha256")
+	if err != nil {
+		return nil, "", false, err
+	}
 	if prev != hash {
-		if err := c.s.SetState(ctx, "default_data_sha256", hash); err != nil {
-			return nil, false, err
-		}
 		c.log.Info("default data loaded", "users", len(d.Users), "companies", len(d.Companies), "releases", len(d.Releases))
 	}
-	return affiliation.NewResolver(d), prev != hash, nil
+	return affiliation.NewResolver(d), hash, prev != hash, nil
 }
 
 func (c *Collector) readDefaultData(ctx context.Context) ([]byte, error) {

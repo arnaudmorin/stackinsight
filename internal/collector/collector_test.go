@@ -269,3 +269,49 @@ func TestBackfillResumesAfterInterruption(t *testing.T) {
 		t.Errorf("after resume: %d changes, want 200", got)
 	}
 }
+
+// Changes already stored but events never built (e.g. the collector was
+// restarted during its first cycle): events must be built before the
+// backfill, even if the backfill then fails or takes the whole cycle.
+func TestEventsBuiltBeforeBackfill(t *testing.T) {
+	base := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	f := &fakeGerrit{changes: map[int]*gerrit.Change{}, projects: []string{"openstack/nova"}}
+	for i := 1; i <= 30; i++ {
+		f.changes[i] = change(i, "openstack/nova", base.Add(time.Duration(i)*time.Minute))
+	}
+	c, s := newCollector(t, f)
+	ctx := context.Background()
+	// Simulate a previous run: changes stored, incremental watermark set,
+	// backfill unfinished, no events yet.
+	var stored []gerrit.Change
+	for i := 1; i <= 10; i++ {
+		stored = append(stored, *f.changes[i])
+	}
+	if err := s.SaveChanges(ctx, stored, "incremental_since", strconv.FormatInt(time.Now().Unix(), 10)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Every backfill query fails.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Query().Get("q"), `project:"`) {
+			http.Error(w, "boom", http.StatusBadRequest)
+			return
+		}
+		f.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	c.g = gerrit.NewClient(srv.URL, "test", 1)
+	c.g.MaxRetries = 0
+
+	if err := c.RunOnce(ctx); err == nil {
+		t.Fatal("expected the backfill to fail")
+	}
+	var n int
+	s.DB.QueryRow(`SELECT COUNT(*) FROM events WHERE kind = 'commit'`).Scan(&n)
+	if n != 10 {
+		t.Errorf("commit events after a failed backfill = %d, want 10 (built before the backfill)", n)
+	}
+	if h, _ := s.State(ctx, "default_data_sha256"); h == "" {
+		t.Error("default data hash not recorded after a successful rebuild")
+	}
+}
