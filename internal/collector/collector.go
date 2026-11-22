@@ -277,6 +277,11 @@ func (c *Collector) backfillProject(ctx context.Context, project, state string, 
 			return saved, false, err
 		}
 		saved += len(page)
+		// Large projects (nova, cinder...) take a while: show signs of life.
+		if saved%(10*c.cfg.PageSize) == 0 {
+			c.log.Info("backfilling", "project", project, "changes", saved,
+				"reached", time.Unix(cursor, 0).UTC().Format("2006-01-02"))
+		}
 	}
 	return saved, false, nil
 }
