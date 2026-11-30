@@ -59,7 +59,7 @@ Every flag has an environment variable (`STACKINSIGHT_DB`,
 JSON API, with the same filters as the dashboard (`metric`, `release`,
 `from`, `to`, `namespace`, `project`, `branch`, `company`, `person`):
 `/api/v1/summary`, `/api/v1/top?by=company|person|project|release&limit=N`,
-`/api/v1/timeline?bucket=day|week|month`.
+`/api/v1/timeline?bucket=day|week|month`, `/api/v1/changes?limit=N`.
 
 ## Layout
 

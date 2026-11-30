@@ -235,6 +235,42 @@ func queryRows(ctx context.Context, db *sql.DB, q string, args ...any) ([]Row, e
 	return out, rows.Err()
 }
 
+// Change is one Gerrit change and the filter's metric on it.
+type Change struct {
+	Number  int64     `json:"number"`
+	Project string    `json:"project"`
+	Subject string    `json:"subject"`
+	Date    time.Time `json:"date"`
+	Value   int64     `json:"value"`
+}
+
+// Changes lists the changes behind the filter's metric, most recent first.
+func (e *Engine) Changes(ctx context.Context, f Filter, limit int) ([]Change, error) {
+	return cached(ctx, e, cacheKey("changes", f, limit), func() ([]Change, error) {
+		where, args := f.where()
+		rows, err := e.db.QueryContext(ctx, fmt.Sprintf(`SELECT x.change, x.project, COALESCE(c.subject, ''), x.d, x.v
+			FROM (SELECT change, MAX(project) AS project, MAX(date) AS d, %s AS v FROM events WHERE %s
+				GROUP BY change ORDER BY d DESC, change DESC LIMIT %d) x
+			LEFT JOIN changes c ON c.number = x.change
+			ORDER BY x.d DESC, x.change DESC`, MetricByID(f.Metric).expr, where, limit), args...)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		out := []Change{}
+		for rows.Next() {
+			var c Change
+			var d int64
+			if err := rows.Scan(&c.Number, &c.Project, &c.Subject, &d, &c.Value); err != nil {
+				return nil, err
+			}
+			c.Date = time.Unix(d, 0).UTC()
+			out = append(out, c)
+		}
+		return out, rows.Err()
+	})
+}
+
 // Summary gives the headline numbers for a filter.
 type Summary struct {
 	Value     int64 `json:"value"`

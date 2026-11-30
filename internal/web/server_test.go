@@ -36,6 +36,8 @@ func newServer(t *testing.T) *httptest.Server {
 	}
 	s.DB.Exec(`INSERT INTO releases (name, end_date) VALUES ('Current', ?), ('Old', 0)`, now.AddDate(0, 3, 0).Unix())
 	s.DB.Exec(`INSERT INTO people (id, name) VALUES (1, 'Ann')`)
+	s.DB.Exec(`INSERT INTO changes (number, project, branch, change_id, subject, status, owner_id, created, updated,
+		insertions, deletions) VALUES (0, 'openstack/nova', 'master', 'I0', 'Fix <the> bug', 'MERGED', 1, 0, 0, 1, 1)`)
 	s.DB.Exec(`INSERT INTO persons (person_key, name, emails, company, events) VALUES
 		('p:1', 'Ann <script>', 'ann@redhat.com ann@gmail.com', 'Red Hat', 1),
 		('a:2', 'Bob', 'bob@ovh.net', 'OVH', 2),
@@ -90,9 +92,16 @@ func TestIndex(t *testing.T) {
 	if !strings.Contains(body, "person: Ann") {
 		t.Error("person filter not shown")
 	}
+	if !strings.Contains(body, `href="https://review.opendev.org/c/openstack/nova/&#43;/0"`) ||
+		!strings.Contains(body, "Fix &lt;the&gt; bug") {
+		t.Error("person view: no link to the change")
+	}
 	// Links keep the other filters.
 	if !strings.Contains(body, "release=all") {
 		t.Error("links lose the release filter")
+	}
+	if _, body, _ = get(t, ts.URL+"/"); strings.Contains(body, "review.opendev.org/c/") {
+		t.Error("unfiltered view lists changes")
 	}
 	code, _, _ = get(t, ts.URL+"/?from=not-a-date")
 	if code != 400 {
@@ -194,6 +203,10 @@ func TestAPI(t *testing.T) {
 	_, body, _ = get(t, ts.URL+"/api/v1/timeline?bucket=day&release=all")
 	if !strings.Contains(body, `"points":[{`) {
 		t.Errorf("timeline: %s", body)
+	}
+	_, body, _ = get(t, ts.URL+"/api/v1/changes?person=a:2&metric=reviews")
+	if !strings.Contains(body, `"changes":[{"number":2,"project":"openstack/nova","subject":"",`) {
+		t.Errorf("changes: %s", body)
 	}
 	code, _, _ := get(t, ts.URL+"/api/v1/top?by=nonsense")
 	if code != 400 {

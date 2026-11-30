@@ -47,6 +47,7 @@ func New(m *metrics.Engine) (*Server, error) {
 	s.mux.HandleFunc("GET /api/v1/summary", s.apiSummary)
 	s.mux.HandleFunc("GET /api/v1/top", s.apiTop)
 	s.mux.HandleFunc("GET /api/v1/timeline", s.apiTimeline)
+	s.mux.HandleFunc("GET /api/v1/changes", s.apiChanges)
 	s.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { fmt.Fprintln(w, "ok") })
 	return s, nil
 }
@@ -135,6 +136,7 @@ type pageData struct {
 	TopCompanies []metrics.Row
 	TopPeople    []metrics.Row
 	TopProjects  []metrics.Row
+	Changes      []metrics.Change
 	ChartJSON    template.JS
 	PersonName   string
 	Version      string
@@ -183,6 +185,12 @@ func (s *Server) index(w http.ResponseWriter, r *http.Request) {
 	if d.TopProjects, err = s.m.Top(ctx, f, metrics.ByProject, 50); err != nil {
 		fail(err)
 		return
+	}
+	if f.Person != "" || f.Company != "" || f.Project != "" {
+		if d.Changes, err = s.m.Changes(ctx, f, 100); err != nil {
+			fail(err)
+			return
+		}
 	}
 	timeline, err := s.m.Timeline(ctx, f, s.bucket(f))
 	if err != nil {
@@ -327,6 +335,21 @@ func (s *Server) apiTimeline(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, map[string]any{"filter": f, "bucket": bucket, "points": points}, err)
 }
 
+func (s *Server) apiChanges(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	f, err := s.filterFromQuery(r.Context(), q)
+	if err != nil {
+		s.writeJSON(w, nil, err)
+		return
+	}
+	limit, _ := strconv.Atoi(q.Get("limit"))
+	if limit <= 0 || limit > 1000 {
+		limit = 100
+	}
+	changes, err := s.m.Changes(r.Context(), f, limit)
+	s.writeJSON(w, map[string]any{"filter": f, "changes": changes}, err)
+}
+
 // Template helpers -------------------------------------------------------------
 
 var funcs = template.FuncMap{
@@ -375,6 +398,9 @@ var funcs = template.FuncMap{
 		return template.URL("/?" + n.Encode())
 	},
 	"inc": func(i int) int { return i + 1 },
+	"changeURL": func(c metrics.Change) string {
+		return fmt.Sprintf("https://review.opendev.org/c/%s/+/%d", c.Project, c.Number)
+	},
 	// dict3 bundles the arguments of the "table" template.
 	"dict3": func(q url.Values, param string, rows []metrics.Row, total int64) map[string]any {
 		return map[string]any{"Query": q, "Param": param, "Rows": rows, "Total": total}

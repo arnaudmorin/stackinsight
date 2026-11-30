@@ -160,6 +160,8 @@ main.htmx-request { opacity: .5; }
 .meter span { display: block; height: 100%; background: var(--accent); border-radius: 2px; }
 .card:has(.rank) { max-height: 640px; overflow: auto; }
 .muted { color: var(--text-muted); }
+.nowrap { white-space: nowrap; }
+.changes { margin-top: 16px; }
 .empty { color: var(--text-secondary); padding: 24px 0; }
 
 .foot { padding: 24px; color: var(--text-muted); font-size: 13px; text-align: center; }

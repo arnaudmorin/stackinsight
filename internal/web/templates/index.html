@@ -103,6 +103,24 @@
     </div>
     {{end}}
   </section>
+  {{if .Changes}}
+  <section class="card changes">
+    <h2>Changes</h2>
+    <table class="rank">
+      <thead><tr><th>Date</th><th>Change</th>{{if not .Filter.Project}}<th>Project</th>{{end}}<th class="num">{{.Metric.Label}}</th></tr></thead>
+      <tbody>
+      {{range .Changes}}
+        <tr>
+          <td class="muted nowrap">{{.Date.Format "2006-01-02"}}</td>
+          <td class="name"><a href="{{changeURL .}}" target="_blank" rel="noopener">{{if .Subject}}{{.Subject}}{{else}}{{.Number}}{{end}}</a></td>
+          {{if not $.Filter.Project}}<td class="muted">{{.Project}}</td>{{end}}
+          <td class="num">{{num .Value}}</td>
+        </tr>
+      {{end}}
+      </tbody>
+    </table>
+  </section>
+  {{end}}
   {{end}}
   <script type="application/json" id="chart-data">{{.ChartJSON}}</script>
 </main>
