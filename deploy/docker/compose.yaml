@@ -1,6 +1,6 @@
 # Run from deploy/docker:  docker compose up -d --build
 # Data lives in STACKINSIGHT_DATA_DIR (default /srv/stackinsight), which must
-# be writable by uid 65532 (the image's "nonroot" user).
+# be writable by uid 65532, the user the image runs as.
 name: stackinsight
 
 x-common: &common

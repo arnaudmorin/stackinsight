@@ -13,5 +13,5 @@ stackinsight_interval: 10m
 # backfill from Gerrit.
 stackinsight_backup_keep: 2
 
-# uid of the "nonroot" user of the distroless image.
+# uid the container image runs as.
 stackinsight_container_uid: 65532

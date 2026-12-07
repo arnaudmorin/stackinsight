@@ -10,8 +10,11 @@ COPY internal ./internal
 ARG VERSION=dev
 RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/stackinsight ./cmd/stackinsight
 
-# Static binary, no shell, runs as uid 65532 ("nonroot").
-FROM gcr.io/distroless/static-debian12:nonroot
+# Static binary, no shell, runs as uid 65532; scratch has no /tmp, hence TMPDIR.
+FROM scratch
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 COPY --from=build /out/stackinsight /usr/local/bin/stackinsight
-ENV STACKINSIGHT_DB=/data/stackinsight.db
+USER 65532:65532
+ENV STACKINSIGHT_DB=/data/stackinsight.db \
+    TMPDIR=/data
 ENTRYPOINT ["/usr/local/bin/stackinsight"]
