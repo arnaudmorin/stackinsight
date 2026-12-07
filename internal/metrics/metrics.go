@@ -228,7 +228,7 @@ func (e *Engine) Top(ctx context.Context, f Filter, by string, limit int) ([]Row
 		}
 		where, args := f.where()
 		m := MetricByID(f.Metric)
-		votes := m.kind == "review" && (by == ByPerson || by == ByCompany)
+		votes := m.kind == "review" && (by == ByPerson || by == ByCompany || by == ByProject && f.Person != "")
 		extra := ""
 		if votes {
 			extra = ", SUM(value = -2), SUM(value = -1), SUM(value = 1), SUM(value = 2)"

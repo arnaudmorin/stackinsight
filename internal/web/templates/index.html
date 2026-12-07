@@ -97,7 +97,7 @@
     </div>
     {{end}}
     {{if not .Filter.Project}}
-    <div class="card">
+    <div class="card{{if and .Filter.Person (eq .Metric.ID "reviews" "core_reviews")}} wide{{end}}">
       <h2>Projects</h2>
       {{template "table" dict3 .Query "project" .TopProjects .Summary.Value}}
     </div>
@@ -133,7 +133,7 @@
   <thead><tr><th>#</th><th>Name</th>
     {{if $votes}}<th class="num" title="Code-Review -2 votes">-2</th><th class="num" title="Code-Review -1 votes">-1</th><th class="num" title="Code-Review +1 votes">+1</th><th class="num" title="Code-Review +2 votes">+2</th>{{end}}
     <th class="num">Value</th>
-    {{if $votes}}<th class="num" title="Positive votes (+1, +2) out of all votes. Highlighted when at least 95% (mostly approving) or below 50% (mostly blocking), from 20 votes up">+%</th>{{end}}
+    {{if $votes}}<th class="num" title="Positive votes (+1, +2) out of all votes">+%</th>{{end}}
     <th class="num" title="Share of the total matching these filters">% of total</th></tr></thead>
   <tbody>
   {{range $i, $r := .Rows}}
@@ -145,7 +145,7 @@
       </td>
       {{with $r.Votes}}<td class="num muted">{{num .M2}}</td><td class="num muted">{{num .M1}}</td><td class="num muted">{{num .P1}}</td><td class="num muted">{{num .P2}}</td>{{end}}
       <td class="num">{{num $r.Value}}</td>
-      {{with $r.Votes}}<td class="num"><span class="tone {{tone .}}">{{printf "%.1f%%" .Positive}}</span></td>{{end}}
+      {{with $r.Votes}}<td class="num">{{printf "%.1f%%" .Positive}}</td>{{end}}
       <td class="num muted">{{pct $r.Value $.Total}}</td>
     </tr>
   {{end}}

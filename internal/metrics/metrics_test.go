@@ -81,6 +81,14 @@ func TestTop(t *testing.T) {
 		t.Errorf("review votes: %+v", rows[1])
 	}
 
+	if rows, _ = e.Top(ctx, Filter{Metric: "reviews"}, ByProject, 10); rows[0].Votes != nil {
+		t.Errorf("project votes without a person: %+v", rows[0])
+	}
+	rows, _ = e.Top(ctx, Filter{Metric: "reviews", Person: "a:2"}, ByProject, 10)
+	if len(rows) != 1 || rows[0].Votes == nil || *rows[0].Votes != (Votes{P1: 1, P2: 1}) {
+		t.Errorf("project votes for a person: %+v", rows)
+	}
+
 	rows, _ = e.Top(ctx, Filter{Metric: "core_reviews"}, ByPerson, 10)
 	if len(rows) != 2 || rows[0].Value != 1 || rows[1].Value != 1 {
 		t.Errorf("core reviews (±2 only): %+v", rows)
