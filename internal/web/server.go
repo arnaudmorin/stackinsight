@@ -397,6 +397,18 @@ var funcs = template.FuncMap{
 		}
 		return template.URL("/?" + n.Encode())
 	},
+	"tone": func(v *metrics.Votes) string {
+		if v.M2+v.M1+v.P1+v.P2 < 20 {
+			return ""
+		}
+		switch p := v.Positive(); {
+		case p >= 95:
+			return "high"
+		case p < 50:
+			return "low"
+		}
+		return ""
+	},
 	"inc": func(i int) int { return i + 1 },
 	"changeURL": func(c metrics.Change) string {
 		return fmt.Sprintf("https://review.opendev.org/c/%s/+/%d", c.Project, c.Number)

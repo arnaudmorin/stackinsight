@@ -73,6 +73,14 @@ func TestTop(t *testing.T) {
 		t.Errorf("loc by person: %+v", rows)
 	}
 
+	rows, _ = e.Top(ctx, Filter{Metric: "reviews"}, ByPerson, 10)
+	if v := rows[0].Votes; rows[0].Key != "a:2" || v == nil || *v != (Votes{P1: 1, P2: 1}) || v.Positive() != 100 {
+		t.Errorf("review votes: %+v", rows[0])
+	}
+	if v := rows[1].Votes; *v != (Votes{M2: 1}) || v.Positive() != 0 {
+		t.Errorf("review votes: %+v", rows[1])
+	}
+
 	rows, _ = e.Top(ctx, Filter{Metric: "core_reviews"}, ByPerson, 10)
 	if len(rows) != 2 || rows[0].Value != 1 || rows[1].Value != 1 {
 		t.Errorf("core reviews (±2 only): %+v", rows)

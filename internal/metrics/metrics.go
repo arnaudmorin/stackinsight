@@ -181,6 +181,24 @@ type Row struct {
 	Key   string `json:"key"`
 	Name  string `json:"name"`
 	Value int64  `json:"value"`
+	Votes *Votes `json:"votes,omitempty"`
+}
+
+// Votes breaks review votes down by value.
+type Votes struct {
+	M2 int64 `json:"-2"`
+	M1 int64 `json:"-1"`
+	P1 int64 `json:"+1"`
+	P2 int64 `json:"+2"`
+}
+
+// Positive returns the share of +1 and +2 votes, from 0 to 100.
+func (v Votes) Positive() float64 {
+	total := v.M2 + v.M1 + v.P1 + v.P2
+	if total == 0 {
+		return 0
+	}
+	return float64(v.P1+v.P2) * 100 / float64(total)
 }
 
 // Groupings for Top.
@@ -209,12 +227,34 @@ func (e *Engine) Top(ctx context.Context, f Filter, by string, limit int) ([]Row
 			return nil, fmt.Errorf("unknown grouping %q", by)
 		}
 		where, args := f.where()
-		q := fmt.Sprintf(`SELECT %s, %s, %s AS v FROM events WHERE %s GROUP BY %s HAVING v > 0 ORDER BY v DESC, 1`,
-			key, name, MetricByID(f.Metric).expr, where, key)
+		m := MetricByID(f.Metric)
+		votes := m.kind == "review" && (by == ByPerson || by == ByCompany)
+		extra := ""
+		if votes {
+			extra = ", SUM(value = -2), SUM(value = -1), SUM(value = 1), SUM(value = 2)"
+		}
+		q := fmt.Sprintf(`SELECT %s, %s, %s AS v%s FROM events WHERE %s GROUP BY %s HAVING v > 0 ORDER BY v DESC, 1`,
+			key, name, m.expr, extra, where, key)
 		if limit > 0 {
 			q += fmt.Sprintf(" LIMIT %d", limit)
 		}
-		return queryRows(ctx, e.db, q, args...)
+		if !votes {
+			return queryRows(ctx, e.db, q, args...)
+		}
+		rows, err := e.db.QueryContext(ctx, q, args...)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		out := []Row{}
+		for rows.Next() {
+			r := Row{Votes: &Votes{}}
+			if err := rows.Scan(&r.Key, &r.Name, &r.Value, &r.Votes.M2, &r.Votes.M1, &r.Votes.P1, &r.Votes.P2); err != nil {
+				return nil, err
+			}
+			out = append(out, r)
+		}
+		return out, rows.Err()
 	})
 }
 

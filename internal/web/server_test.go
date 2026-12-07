@@ -88,6 +88,12 @@ func TestIndex(t *testing.T) {
 	if !strings.Contains(body, "company: OVH") || !strings.Contains(body, "<h1>OVH</h1>") {
 		t.Error("company filter not shown")
 	}
+	if !strings.Contains(body, ">+%</th>") || !strings.Contains(body, `card wide`) {
+		t.Error("review vote breakdown not shown")
+	}
+	if _, body, _ = get(t, ts.URL+"/"); strings.Contains(body, ">+%</th>") || !strings.Contains(body, "% of total") {
+		t.Error("vote breakdown shown outside review metrics")
+	}
 	_, body, _ = get(t, ts.URL+"/?person=p:1&release=all")
 	if !strings.Contains(body, "person: Ann") {
 		t.Error("person filter not shown")

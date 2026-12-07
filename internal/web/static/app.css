@@ -158,6 +158,16 @@ main.htmx-request { opacity: .5; }
 .rank .name a { color: var(--text-primary); overflow-wrap: anywhere; }
 .meter { display: block; height: 3px; margin-top: 3px; background: var(--grid); border-radius: 2px; }
 .meter span { display: block; height: 100%; background: var(--accent); border-radius: 2px; }
+.grid3 .wide { grid-column: 1 / -1; }
+.tone { padding: 1px 6px; border-radius: 999px; }
+.tone.high { background: #fbe7c6; color: #6b4300; }
+.tone.low { background: #f8d4d4; color: #7a1d1d; }
+:root[data-theme="dark"] .tone.high { background: #5a3d0c; color: #fbe7c6; }
+:root[data-theme="dark"] .tone.low { background: #5c1e1e; color: #f8d4d4; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .tone.high { background: #5a3d0c; color: #fbe7c6; }
+  :root:not([data-theme="light"]) .tone.low { background: #5c1e1e; color: #f8d4d4; }
+}
 .card:has(.rank) { max-height: 640px; overflow: auto; }
 .muted { color: var(--text-muted); }
 .nowrap { white-space: nowrap; }

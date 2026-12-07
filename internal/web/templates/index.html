@@ -85,13 +85,13 @@
 
   <section class="grid3">
     {{if not .Filter.Company}}
-    <div class="card">
+    <div class="card{{if eq .Metric.ID "reviews" "core_reviews"}} wide{{end}}">
       <h2>Companies</h2>
       {{template "table" dict3 .Query "company" .TopCompanies .Summary.Value}}
     </div>
     {{end}}
     {{if not .Filter.Person}}
-    <div class="card">
+    <div class="card{{if eq .Metric.ID "reviews" "core_reviews"}} wide{{end}}">
       <h2>People</h2>
       {{template "table" dict3 .Query "person" .TopPeople .Summary.Value}}
     </div>
@@ -128,8 +128,13 @@
 
 {{define "table"}}
 {{$max := first .Rows}}
+{{$votes := and .Rows (index .Rows 0).Votes}}
 <table class="rank">
-  <thead><tr><th>#</th><th>Name</th><th class="num">Value</th><th class="num">Share</th></tr></thead>
+  <thead><tr><th>#</th><th>Name</th>
+    {{if $votes}}<th class="num" title="Code-Review -2 votes">-2</th><th class="num" title="Code-Review -1 votes">-1</th><th class="num" title="Code-Review +1 votes">+1</th><th class="num" title="Code-Review +2 votes">+2</th>{{end}}
+    <th class="num">Value</th>
+    {{if $votes}}<th class="num" title="Positive votes (+1, +2) out of all votes. Highlighted when at least 95% (mostly approving) or below 50% (mostly blocking), from 20 votes up">+%</th>{{end}}
+    <th class="num" title="Share of the total matching these filters">% of total</th></tr></thead>
   <tbody>
   {{range $i, $r := .Rows}}
     <tr>
@@ -138,7 +143,9 @@
         <a href="{{set $.Query $.Param $r.Key}}">{{$r.Name}}</a>
         <span class="meter"><span style="width: {{bar $r.Value $max}}%"></span></span>
       </td>
+      {{with $r.Votes}}<td class="num muted">{{num .M2}}</td><td class="num muted">{{num .M1}}</td><td class="num muted">{{num .P1}}</td><td class="num muted">{{num .P2}}</td>{{end}}
       <td class="num">{{num $r.Value}}</td>
+      {{with $r.Votes}}<td class="num"><span class="tone {{tone .}}">{{printf "%.1f%%" .Positive}}</span></td>{{end}}
       <td class="num muted">{{pct $r.Value $.Total}}</td>
     </tr>
   {{end}}
