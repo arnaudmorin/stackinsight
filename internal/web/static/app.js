@@ -148,6 +148,14 @@
     (next < 0 ? box.querySelector("input") : links[next]).focus();
   });
 
+  document.addEventListener("input", (e) => {
+    if (e.target.id !== "person-q" || e.target.value !== "") return;
+    const person = document.querySelector('#filters input[name="person"]');
+    if (!person) return;
+    person.remove();
+    document.getElementById("filters").dispatchEvent(new Event("change", { bubbles: true }));
+  });
+
   window.addEventListener("resize", () => charts.forEach((c) => c.resize()));
   window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", render);
   document.addEventListener("DOMContentLoaded", render);

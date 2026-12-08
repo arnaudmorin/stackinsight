@@ -95,7 +95,7 @@ func TestIndex(t *testing.T) {
 		t.Error("vote breakdown shown outside review metrics")
 	}
 	_, body, _ = get(t, ts.URL+"/?person=p:1&release=all")
-	if !strings.Contains(body, "person: Ann") {
+	if !strings.Contains(body, "person: Ann") || !strings.Contains(body, `id="person-q" type="search" name="q" value="Ann &lt;script&gt;"`) {
 		t.Error("person filter not shown")
 	}
 	if !strings.Contains(body, `href="https://review.opendev.org/c/openstack/nova/&#43;/0"`) ||

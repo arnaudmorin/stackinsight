@@ -41,7 +41,7 @@
 </form>
 <div class="field person-search">
   <label class="field-label" for="person-q">Person</label>
-  <input id="person-q" type="search" name="q" placeholder="name or email" autocomplete="off"
+  <input id="person-q" type="search" name="q" value="{{.PersonName}}" placeholder="name or email" autocomplete="off"
          hx-get="/people" hx-trigger="input changed delay:250ms, search" hx-include="#filters"
          hx-target="#person-results" hx-swap="innerHTML" aria-controls="person-results">
   <div id="person-results" class="menu results" aria-live="polite"></div>
