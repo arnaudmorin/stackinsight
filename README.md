@@ -29,6 +29,7 @@ whose `default_data.json` it reuses to know who works for which company.
 | Core reviews | the ±2 subset of reviews |
 | Approvals | Workflow+1 votes |
 | Patch sets | uploaded patch sets |
+| Time to merge | median time from a change's creation (first patch set) to its merge, over merged changes, dated and credited like commits; rankings list the fastest first |
 
 Only activity in Gerrit is counted. History before Gerrit (2010–2011) and
 commits pushed without review are not. Bugs, mailing lists and translations

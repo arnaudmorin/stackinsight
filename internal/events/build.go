@@ -116,14 +116,14 @@ func Rebuild(ctx context.Context, s *store.Store, r *affiliation.Resolver, opts 
 			}
 		}
 		ins, err := tx.PrepareContext(ctx, `INSERT INTO events_new
-			(kind, date, release, project, namespace, branch, person_key, person_name, company, change, value, loc)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+			(kind, date, release, project, namespace, branch, person_key, person_name, company, change, value, loc, ttm)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 		if err != nil {
 			return err
 		}
 		defer ins.Close()
 		persons := map[string]*personEntry{}
-		emit := func(kind string, id *identity, at int64, project, branch string, change, value, loc int) error {
+		emit := func(kind string, id *identity, at int64, project, branch string, change, value, loc int, ttm int64) error {
 			if id.robot {
 				return nil
 			}
@@ -135,7 +135,7 @@ func Rebuild(ctx context.Context, s *store.Store, r *affiliation.Resolver, opts 
 			stats.Events[kind]++
 			persons[id.key] = persons[id.key].add(id, company, at)
 			_, err := ins.ExecContext(ctx, kind, at, r.ReleaseAt(t), project, gerrit.Namespace(project),
-				branch, id.key, id.name, company, change, value, loc)
+				branch, id.key, id.name, company, change, value, loc, ttm)
 			return err
 		}
 		if err := b.commits(ctx, tx, emit); err != nil {
@@ -306,7 +306,7 @@ func (b *builder) forEmail(email, name string) *identity {
 	return ident
 }
 
-type emitFunc func(kind string, id *identity, at int64, project, branch string, change, value, loc int) error
+type emitFunc func(kind string, id *identity, at int64, project, branch string, change, value, loc int, ttm int64) error
 
 func (b *builder) commits(ctx context.Context, tx *sql.Tx, emit emitFunc) error {
 	coauthors := map[int][][2]string{}
@@ -328,7 +328,7 @@ func (b *builder) commits(ctx context.Context, tx *sql.Tx, emit emitFunc) error 
 		return err
 	}
 
-	rows, err = tx.QueryContext(ctx, `SELECT number, project, branch, submitted, insertions, deletions,
+	rows, err = tx.QueryContext(ctx, `SELECT number, project, branch, created, submitted, insertions, deletions,
 		author_name, author_email, owner_id FROM changes WHERE status = 'MERGED' AND submitted IS NOT NULL`)
 	if err != nil {
 		return err
@@ -337,12 +337,12 @@ func (b *builder) commits(ctx context.Context, tx *sql.Tx, emit emitFunc) error 
 	type commit struct {
 		number, insertions, deletions, owner int
 		project, branch, authorName, email   string
-		submitted                            int64
+		created, submitted                   int64
 	}
 	var all []commit
 	for rows.Next() {
 		var c commit
-		if err := rows.Scan(&c.number, &c.project, &c.branch, &c.submitted, &c.insertions, &c.deletions,
+		if err := rows.Scan(&c.number, &c.project, &c.branch, &c.created, &c.submitted, &c.insertions, &c.deletions,
 			&c.authorName, &c.email, &c.owner); err != nil {
 			return err
 		}
@@ -355,6 +355,8 @@ func (b *builder) commits(ctx context.Context, tx *sql.Tx, emit emitFunc) error 
 
 	for _, c := range all {
 		loc := c.insertions + c.deletions
+		// Time to merge: from the first patch set to the merge.
+		ttm := max(c.submitted-c.created, 0)
 		var authors []*identity
 		if c.email != "" {
 			authors = append(authors, b.forEmail(c.email, c.authorName))
@@ -371,7 +373,7 @@ func (b *builder) commits(ctx context.Context, tx *sql.Tx, emit emitFunc) error 
 		}
 		// Like Stackalytics, every author gets the full commit and its LOC.
 		for _, id := range authors {
-			if err := emit(KindCommit, id, c.submitted, c.project, c.branch, c.number, 0, loc); err != nil {
+			if err := emit(KindCommit, id, c.submitted, c.project, c.branch, c.number, 0, loc, ttm); err != nil {
 				return err
 			}
 		}
@@ -393,7 +395,7 @@ func (b *builder) patchSets(ctx context.Context, tx *sql.Tx, emit emitFunc) erro
 		if err := rows.Scan(&change, &uploader, &created, &project, &branch); err != nil {
 			return err
 		}
-		if err := emit(KindPatchSet, b.forAccount(uploader), created, project, branch, change, 0, 0); err != nil {
+		if err := emit(KindPatchSet, b.forAccount(uploader), created, project, branch, change, 0, 0, 0); err != nil {
 			return err
 		}
 	}
@@ -418,9 +420,9 @@ func (b *builder) votes(ctx context.Context, tx *sql.Tx, emit emitFunc) error {
 		}
 		switch {
 		case label == "Code-Review" && voter != owner:
-			err = emit(KindReview, b.forAccount(voter), date, project, branch, change, value, 0)
+			err = emit(KindReview, b.forAccount(voter), date, project, branch, change, value, 0, 0)
 		case label == "Workflow" && value > 0:
-			err = emit(KindApprove, b.forAccount(voter), date, project, branch, change, value, 0)
+			err = emit(KindApprove, b.forAccount(voter), date, project, branch, change, value, 0, 0)
 		}
 		if err != nil {
 			return err

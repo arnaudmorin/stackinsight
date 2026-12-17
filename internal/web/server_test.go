@@ -29,7 +29,7 @@ func newServer(t *testing.T) *httptest.Server {
 	} {
 		ns := strings.SplitN(e.project, "/", 2)[0]
 		if _, err := s.DB.Exec(`INSERT INTO events (kind, date, release, project, namespace, branch,
-			person_key, person_name, company, change, value, loc) VALUES (?, ?, 'Current', ?, ?, 'master', ?, ?, ?, ?, 2, 10)`,
+			person_key, person_name, company, change, value, loc, ttm) VALUES (?, ?, 'Current', ?, ?, 'master', ?, ?, ?, ?, 2, 10, 3 * 86400)`,
 			e.kind, now.Add(-time.Duration(i)*time.Hour).Unix(), e.project, ns, e.person, e.name, e.company, i); err != nil {
 			t.Fatal(err)
 		}
@@ -108,6 +108,12 @@ func TestIndex(t *testing.T) {
 	}
 	if _, body, _ = get(t, ts.URL+"/"); strings.Contains(body, "review.opendev.org/c/") {
 		t.Error("unfiltered view lists changes")
+	}
+	// Time to merge: durations, and change counts instead of shares.
+	_, body, _ = get(t, ts.URL+"/?metric=ttm")
+	if !strings.Contains(body, "3.0 d") || !strings.Contains(body, ">Changes</th>") ||
+		strings.Contains(body, "% of total") || !strings.Contains(body, `"unit":"duration"`) {
+		t.Error("time to merge not shown as durations with change counts")
 	}
 	code, _, _ = get(t, ts.URL+"/?from=not-a-date")
 	if code != 400 {

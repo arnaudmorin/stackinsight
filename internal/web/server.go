@@ -212,8 +212,9 @@ func (s *Server) index(w http.ResponseWriter, r *http.Request) {
 
 	chart := map[string]any{
 		"metric":    d.Metric.Label,
+		"unit":      d.Metric.Unit,
 		"timeline":  timeline,
-		"companies": topN(d.TopCompanies, 12),
+		"companies": topN(d.TopCompanies, 12, d.Metric.Median),
 	}
 	b, _ := json.Marshal(chart)
 	d.ChartJSON = template.JS(b)
@@ -221,10 +222,14 @@ func (s *Server) index(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, "index.html", d)
 }
 
-// topN keeps the first n rows and sums the rest into "Others".
-func topN(rows []metrics.Row, n int) []metrics.Row {
+// topN keeps the first n rows and sums the rest into "Others" (dropped
+// for medians, which do not add up).
+func topN(rows []metrics.Row, n int, median bool) []metrics.Row {
 	if len(rows) <= n {
 		return rows
+	}
+	if median {
+		return rows[:n]
 	}
 	out := append([]metrics.Row{}, rows[:n]...)
 	var rest int64
@@ -353,22 +358,7 @@ func (s *Server) apiChanges(w http.ResponseWriter, r *http.Request) {
 // Template helpers -------------------------------------------------------------
 
 var funcs = template.FuncMap{
-	"num": func(v int64) string {
-		s := strconv.FormatInt(v, 10)
-		neg := strings.HasPrefix(s, "-")
-		s = strings.TrimPrefix(s, "-")
-		var b strings.Builder
-		for i, c := range s {
-			if i > 0 && (len(s)-i)%3 == 0 {
-				b.WriteRune(' ')
-			}
-			b.WriteRune(c)
-		}
-		if neg {
-			return "-" + b.String()
-		}
-		return b.String()
-	},
+	"num": num,
 	"pct": func(v, total int64) string {
 		if total == 0 {
 			return "–"
@@ -402,14 +392,23 @@ var funcs = template.FuncMap{
 		return fmt.Sprintf("https://review.opendev.org/c/%s/+/%d", c.Project, c.Number)
 	},
 	// dict3 bundles the arguments of the "table" template.
-	"dict3": func(q url.Values, param string, rows []metrics.Row, total int64) map[string]any {
-		return map[string]any{"Query": q, "Param": param, "Rows": rows, "Total": total}
+	"dict3": func(q url.Values, param string, m metrics.Metric, rows []metrics.Row, total int64) map[string]any {
+		return map[string]any{"Query": q, "Param": param, "Metric": m, "Rows": rows, "Total": total}
 	},
-	"first": func(rows []metrics.Row) int64 {
-		if len(rows) == 0 {
-			return 0
+	// val formats a value of metric m.
+	"val": func(m metrics.Metric, v int64) string {
+		if m.Unit == "duration" {
+			return duration(v)
 		}
-		return rows[0].Value
+		return num(v)
+	},
+	// maxValue is the largest value of the rows, for their meters.
+	"maxValue": func(rows []metrics.Row) int64 {
+		var m int64
+		for _, r := range rows {
+			m = max(m, r.Value)
+		}
+		return m
 	},
 	"releaseLabel": func(f metrics.Filter) string {
 		if len(f.Releases) == 0 {
@@ -435,4 +434,34 @@ var funcs = template.FuncMap{
 		}
 		return false
 	},
+}
+
+// num formats an integer with its digits in groups of three.
+func num(v int64) string {
+	s := strconv.FormatInt(v, 10)
+	neg := strings.HasPrefix(s, "-")
+	s = strings.TrimPrefix(s, "-")
+	var b strings.Builder
+	for i, c := range s {
+		if i > 0 && (len(s)-i)%3 == 0 {
+			b.WriteRune(' ')
+		}
+		b.WriteRune(c)
+	}
+	if neg {
+		return "-" + b.String()
+	}
+	return b.String()
+}
+
+// duration formats seconds as minutes, hours or days.
+func duration(sec int64) string {
+	switch h := float64(sec) / 3600; {
+	case sec < 3600:
+		return strconv.FormatInt(sec/60, 10) + " min"
+	case h < 48:
+		return strconv.FormatFloat(h, 'f', 1, 64) + " h"
+	default:
+		return strconv.FormatFloat(h/24, 'f', 1, 64) + " d"
+	}
 }

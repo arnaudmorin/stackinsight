@@ -99,6 +99,18 @@ func TestRebuild(t *testing.T) {
 		t.Errorf("commits: %d changes, %d events; want 3 changes and more events (co-authors)", commitChanges, commitEvents)
 	}
 
+	// Time to merge: from creation to merge, on commit events only.
+	if n := count(t, s, `SELECT COUNT(*) FROM events e JOIN changes c ON c.number = e.change
+		WHERE e.kind = 'commit' AND e.ttm != c.submitted - c.created`); n != 0 {
+		t.Errorf("%d commit events with a wrong ttm", n)
+	}
+	if count(t, s, `SELECT COUNT(*) FROM events WHERE kind = 'commit' AND ttm > 0`) == 0 {
+		t.Error("no time to merge on commits")
+	}
+	if n := count(t, s, `SELECT COUNT(*) FROM events WHERE kind != 'commit' AND ttm != 0`); n != 0 {
+		t.Errorf("%d non-commit events with a ttm", n)
+	}
+
 	// Patch sets: one event per revision of every change.
 	if got, want := count(t, s, `SELECT COUNT(*) FROM events WHERE kind = 'patchset'`),
 		count(t, s, `SELECT COUNT(*) FROM patchsets`); got != want {

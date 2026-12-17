@@ -149,6 +149,71 @@ func TestSummaryTimelineReleases(t *testing.T) {
 	}
 }
 
+func TestTimeToMerge(t *testing.T) {
+	s := newDB(t)
+	// Ann's commits took 1 h and 3 h, Bob's 10 h (Epoxy) and 20 h (Flamingo).
+	for loc, hours := range map[int]int{100: 1, 50: 3, 10: 10, 5: 20} {
+		if _, err := s.DB.Exec(`UPDATE events SET ttm = ? WHERE kind = 'commit' AND loc = ?`, hours*3600, loc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e := New(s.DB)
+	ctx := context.Background()
+
+	if m := MetricByID("ttm"); !m.Median || m.Unit != "duration" {
+		t.Fatalf("ttm metric: %+v", m)
+	}
+	h := func(hours float64) int64 { return int64(hours * 3600) }
+
+	// Even count: the mean of the two middle values; odd: the middle one.
+	for _, c := range []struct {
+		f    Filter
+		want int64
+	}{
+		{Filter{Metric: "ttm"}, h(6.5)},
+		{Filter{Metric: "ttm", Releases: []string{"Epoxy"}}, h(3)},
+		{Filter{Metric: "ttm", Company: "Nobody"}, 0},
+	} {
+		sum, err := e.Summary(ctx, c.f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sum.Value != c.want {
+			t.Errorf("median ttm for %+v = %d, want %d", c.f, sum.Value, c.want)
+		}
+	}
+
+	// Fastest first.
+	rows, err := e.Top(ctx, Filter{Metric: "ttm"}, ByPerson, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 || rows[0].Key != "p:1" || rows[0].Value != h(2) || rows[0].Count != 2 ||
+		rows[1].Value != h(15) || rows[1].Count != 2 || rows[0].Votes != nil {
+		t.Errorf("ttm by person: %+v", rows)
+	}
+	rows, _ = e.Top(ctx, Filter{Metric: "ttm", Releases: []string{"Epoxy"}}, ByProject, 10)
+	if len(rows) != 2 || rows[0].Key != "openstack/nova" || rows[0].Value != h(2) || rows[1].Value != h(10) {
+		t.Errorf("ttm by project: %+v", rows)
+	}
+
+	tl, err := e.Timeline(ctx, Filter{Metric: "ttm"}, "month")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tl[0] != (Point{"2025-01", h(2)}) || tl[1] != (Point{"2025-02", h(10)}) || tl[len(tl)-1] != (Point{"2025-05", h(20)}) {
+		t.Errorf("ttm timeline: %+v", tl)
+	}
+
+	changes, err := e.Changes(ctx, Filter{Metric: "ttm", Person: "p:1"}, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(changes) != 1 || changes[0].Value != h(2) {
+		t.Errorf("ttm changes: %+v", changes)
+	}
+}
+
 func TestCacheInvalidation(t *testing.T) {
 	st := newDB(t)
 	e := New(st.DB)

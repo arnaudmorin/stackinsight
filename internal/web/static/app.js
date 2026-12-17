@@ -4,13 +4,20 @@
   "use strict";
 
   const charts = [];
+  let unit = "";
 
   function css(name) {
     return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
   }
 
+  // Formats a value; durations are in seconds (see duration in server.go).
   function fmt(v) {
-    return Number(v).toLocaleString();
+    v = Number(v);
+    if (unit !== "duration") return v.toLocaleString();
+    const h = v / 3600;
+    if (v < 3600) return Math.floor(v / 60) + " min";
+    if (h < 48) return h.toFixed(1) + " h";
+    return (h / 24).toFixed(1) + " d";
   }
 
   function axisStyle() {
@@ -93,6 +100,7 @@
     } catch (e) {
       return;
     }
+    unit = data.unit || "";
     const t = document.getElementById("chart-timeline");
     if (t && data.timeline) charts.push(timeline(t, data));
     const co = document.getElementById("chart-companies");

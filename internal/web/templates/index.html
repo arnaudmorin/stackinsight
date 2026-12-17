@@ -61,7 +61,7 @@
   </div>
 
   <section class="tiles">
-    <div class="tile"><div class="tile-value">{{num .Summary.Value}}</div><div class="tile-label">{{.Metric.Label}}</div></div>
+    <div class="tile"><div class="tile-value">{{val .Metric .Summary.Value}}</div><div class="tile-label">{{.Metric.Label}}</div></div>
     <div class="tile"><div class="tile-value">{{num .Summary.People}}</div><div class="tile-label">Contributors</div></div>
     <div class="tile"><div class="tile-value">{{num .Summary.Companies}}</div><div class="tile-label">Companies</div></div>
     <div class="tile"><div class="tile-value">{{num .Summary.Projects}}</div><div class="tile-label">Projects</div></div>
@@ -87,19 +87,19 @@
     {{if not .Filter.Company}}
     <div class="card{{if eq .Metric.ID "reviews" "core_reviews"}} wide{{end}}">
       <h2>Companies</h2>
-      {{template "table" dict3 .Query "company" .TopCompanies .Summary.Value}}
+      {{template "table" dict3 .Query "company" .Metric .TopCompanies .Summary.Value}}
     </div>
     {{end}}
     {{if not .Filter.Person}}
     <div class="card{{if eq .Metric.ID "reviews" "core_reviews"}} wide{{end}}">
       <h2>People</h2>
-      {{template "table" dict3 .Query "person" .TopPeople .Summary.Value}}
+      {{template "table" dict3 .Query "person" .Metric .TopPeople .Summary.Value}}
     </div>
     {{end}}
     {{if not .Filter.Project}}
     <div class="card{{if and .Filter.Person (eq .Metric.ID "reviews" "core_reviews")}} wide{{end}}">
       <h2>Projects</h2>
-      {{template "table" dict3 .Query "project" .TopProjects .Summary.Value}}
+      {{template "table" dict3 .Query "project" .Metric .TopProjects .Summary.Value}}
     </div>
     {{end}}
   </section>
@@ -114,7 +114,7 @@
           <td class="muted nowrap">{{.Date.Format "2006-01-02"}}</td>
           <td class="name"><a href="{{changeURL .}}" target="_blank" rel="noopener">{{if .Subject}}{{.Subject}}{{else}}{{.Number}}{{end}}</a></td>
           {{if not $.Filter.Project}}<td class="muted">{{.Project}}</td>{{end}}
-          <td class="num">{{num .Value}}</td>
+          <td class="num">{{val $.Metric .Value}}</td>
         </tr>
       {{end}}
       </tbody>
@@ -127,14 +127,15 @@
 {{template "foot" .}}
 
 {{define "table"}}
-{{$max := first .Rows}}
+{{$max := maxValue .Rows}}
 {{$votes := and .Rows (index .Rows 0).Votes}}
 <table class="rank">
   <thead><tr><th>#</th><th>Name</th>
     {{if $votes}}<th class="num" title="Code-Review -2 votes">-2</th><th class="num" title="Code-Review -1 votes">-1</th><th class="num" title="Code-Review +1 votes">+1</th><th class="num" title="Code-Review +2 votes">+2</th>{{end}}
     <th class="num">Value</th>
     {{if $votes}}<th class="num" title="Positive votes (+1, +2) out of all votes">+%</th>{{end}}
-    <th class="num" title="Share of the total matching these filters">% of total</th></tr></thead>
+    {{if .Metric.Median}}<th class="num" title="Merged changes the median is computed on">Changes</th>
+    {{else}}<th class="num" title="Share of the total matching these filters">% of total</th>{{end}}</tr></thead>
   <tbody>
   {{range $i, $r := .Rows}}
     <tr>
@@ -144,9 +145,10 @@
         <span class="meter"><span style="width: {{bar $r.Value $max}}%"></span></span>
       </td>
       {{with $r.Votes}}<td class="num muted">{{num .M2}}</td><td class="num muted">{{num .M1}}</td><td class="num muted">{{num .P1}}</td><td class="num muted">{{num .P2}}</td>{{end}}
-      <td class="num">{{num $r.Value}}</td>
+      <td class="num">{{val $.Metric $r.Value}}</td>
       {{with $r.Votes}}<td class="num">{{printf "%.1f%%" .Positive}}</td>{{end}}
-      <td class="num muted">{{pct $r.Value $.Total}}</td>
+      {{if $.Metric.Median}}<td class="num muted">{{num $r.Count}}</td>
+      {{else}}<td class="num muted">{{pct $r.Value $.Total}}</td>{{end}}
     </tr>
   {{end}}
   </tbody>

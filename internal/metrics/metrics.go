@@ -15,9 +15,15 @@ import (
 type Metric struct {
 	ID    string
 	Label string
-	kind  string
-	expr  string
-	where string
+	// Unit is "" for counts and "duration" for seconds.
+	Unit string
+	// Median is true for medians: they do not add up, so rankings show how
+	// many events each value is based on instead of a share of the total,
+	// and put the lowest value first.
+	Median bool
+	kind   string
+	expr   string
+	where  string
 }
 
 // Metrics, in display order. The first one is the default.
@@ -28,6 +34,10 @@ var Metrics = []Metric{
 	{ID: "core_reviews", Label: "Core reviews (±2)", kind: "review", expr: "COUNT(*)", where: "ABS(value) = 2"},
 	{ID: "approvals", Label: "Approvals", kind: "approve", expr: "COUNT(*)"},
 	{ID: "patchsets", Label: "Patch sets", kind: "patchset", expr: "COUNT(*)"},
+	// The median of ttm: the middle row, or the mean of the two middle rows,
+	// with rn and n numbering the rows of each group (see Filter.source).
+	{ID: "ttm", Label: "Time to merge (median)", Unit: "duration", Median: true, kind: "commit",
+		expr: "CAST(COALESCE(ROUND(AVG(CASE WHEN rn IN ((n + 1) / 2, (n + 2) / 2) THEN ttm END)), 0) AS INTEGER)"},
 }
 
 // MetricByID returns the metric, or the default one.
@@ -71,6 +81,22 @@ func (f Filter) MarshalJSON() ([]byte, error) {
 		m["to"] = f.To.Format("2006-01-02")
 	}
 	return json.Marshal(m)
+}
+
+// source returns the rows matching the filter, for a FROM clause. For
+// median metrics, the rows also carry rn, their rank by ttm within their
+// group (partition, an SQL expression; "" for a single group), and n, the
+// size of that group.
+func (f Filter) source(partition string) (string, []any) {
+	where, args := f.where()
+	if !MetricByID(f.Metric).Median {
+		return "events WHERE " + where, args
+	}
+	if partition != "" {
+		partition = "PARTITION BY " + partition
+	}
+	return fmt.Sprintf(`(SELECT *, ROW_NUMBER() OVER (%[1]s ORDER BY ttm) AS rn, COUNT(*) OVER (%[1]s) AS n
+		FROM events WHERE %[2]s)`, partition, where), args
 }
 
 func (f Filter) where() (string, []any) {
@@ -181,6 +207,8 @@ type Row struct {
 	Key   string `json:"key"`
 	Name  string `json:"name"`
 	Value int64  `json:"value"`
+	// Count is the number of events behind Value, for median metrics.
+	Count int64  `json:"count,omitempty"`
 	Votes *Votes `json:"votes,omitempty"`
 }
 
@@ -226,20 +254,22 @@ func (e *Engine) Top(ctx context.Context, f Filter, by string, limit int) ([]Row
 		default:
 			return nil, fmt.Errorf("unknown grouping %q", by)
 		}
-		where, args := f.where()
+		from, args := f.source(key)
 		m := MetricByID(f.Metric)
 		votes := m.kind == "review" && (by == ByPerson || by == ByCompany || by == ByProject && f.Person != "")
 		extra := ""
 		if votes {
-			extra = ", SUM(value = -2), SUM(value = -1), SUM(value = 1), SUM(value = 2)"
+			extra += ", SUM(value = -2), SUM(value = -1), SUM(value = 1), SUM(value = 2)"
 		}
-		q := fmt.Sprintf(`SELECT %s, %s, %s AS v%s FROM events WHERE %s GROUP BY %s HAVING v > 0 ORDER BY v DESC, 1`,
-			key, name, m.expr, extra, where, key)
+		order := "v DESC"
+		if m.Median {
+			extra += ", COUNT(*)"
+			order = "v"
+		}
+		q := fmt.Sprintf(`SELECT %s, %s, %s AS v%s FROM %s GROUP BY %s HAVING v > 0 ORDER BY %s, 1`,
+			key, name, m.expr, extra, from, key, order)
 		if limit > 0 {
 			q += fmt.Sprintf(" LIMIT %d", limit)
-		}
-		if !votes {
-			return queryRows(ctx, e.db, q, args...)
 		}
 		rows, err := e.db.QueryContext(ctx, q, args...)
 		if err != nil {
@@ -248,31 +278,22 @@ func (e *Engine) Top(ctx context.Context, f Filter, by string, limit int) ([]Row
 		defer rows.Close()
 		out := []Row{}
 		for rows.Next() {
-			r := Row{Votes: &Votes{}}
-			if err := rows.Scan(&r.Key, &r.Name, &r.Value, &r.Votes.M2, &r.Votes.M1, &r.Votes.P1, &r.Votes.P2); err != nil {
+			var r Row
+			dest := []any{&r.Key, &r.Name, &r.Value}
+			if votes {
+				r.Votes = &Votes{}
+				dest = append(dest, &r.Votes.M2, &r.Votes.M1, &r.Votes.P1, &r.Votes.P2)
+			}
+			if m.Median {
+				dest = append(dest, &r.Count)
+			}
+			if err := rows.Scan(dest...); err != nil {
 				return nil, err
 			}
 			out = append(out, r)
 		}
 		return out, rows.Err()
 	})
-}
-
-func queryRows(ctx context.Context, db *sql.DB, q string, args ...any) ([]Row, error) {
-	rows, err := db.QueryContext(ctx, q, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []Row{}
-	for rows.Next() {
-		var r Row
-		if err := rows.Scan(&r.Key, &r.Name, &r.Value); err != nil {
-			return nil, err
-		}
-		out = append(out, r)
-	}
-	return out, rows.Err()
 }
 
 // Change is one Gerrit change and the filter's metric on it.
@@ -287,12 +308,12 @@ type Change struct {
 // Changes lists the changes behind the filter's metric, most recent first.
 func (e *Engine) Changes(ctx context.Context, f Filter, limit int) ([]Change, error) {
 	return cached(ctx, e, cacheKey("changes", f, limit), func() ([]Change, error) {
-		where, args := f.where()
+		from, args := f.source("change")
 		rows, err := e.db.QueryContext(ctx, fmt.Sprintf(`SELECT x.change, x.project, COALESCE(c.subject, ''), x.d, x.v
-			FROM (SELECT change, MAX(project) AS project, MAX(date) AS d, %s AS v FROM events WHERE %s
+			FROM (SELECT change, MAX(project) AS project, MAX(date) AS d, %s AS v FROM %s
 				GROUP BY change ORDER BY d DESC, change DESC LIMIT %d) x
 			LEFT JOIN changes c ON c.number = x.change
-			ORDER BY x.d DESC, x.change DESC`, MetricByID(f.Metric).expr, where, limit), args...)
+			ORDER BY x.d DESC, x.change DESC`, MetricByID(f.Metric).expr, from, limit), args...)
 		if err != nil {
 			return nil, err
 		}
@@ -321,11 +342,11 @@ type Summary struct {
 
 func (e *Engine) Summary(ctx context.Context, f Filter) (Summary, error) {
 	return cached(ctx, e, cacheKey("summary", f), func() (Summary, error) {
-		where, args := f.where()
+		from, args := f.source("")
 		var s Summary
 		err := e.db.QueryRowContext(ctx, fmt.Sprintf(`SELECT %s, COUNT(DISTINCT person_key),
-			COUNT(DISTINCT company), COUNT(DISTINCT project) FROM events WHERE %s`,
-			MetricByID(f.Metric).expr, where), args...).Scan(&s.Value, &s.People, &s.Companies, &s.Projects)
+			COUNT(DISTINCT company), COUNT(DISTINCT project) FROM %s`,
+			MetricByID(f.Metric).expr, from), args...).Scan(&s.Value, &s.People, &s.Companies, &s.Projects)
 		return s, err
 	})
 }
@@ -346,9 +367,10 @@ func (e *Engine) Timeline(ctx context.Context, f Filter, bucket string) ([]Point
 		case "week":
 			format = "%Y-W%W"
 		}
-		where, args := f.where()
-		rows, err := e.db.QueryContext(ctx, fmt.Sprintf(`SELECT strftime('%s', date, 'unixepoch') AS b, %s
-			FROM events WHERE %s GROUP BY b ORDER BY b`, format, MetricByID(f.Metric).expr, where), args...)
+		b := fmt.Sprintf("strftime('%s', date, 'unixepoch')", format)
+		from, args := f.source(b)
+		rows, err := e.db.QueryContext(ctx, fmt.Sprintf(`SELECT %s AS b, %s
+			FROM %s GROUP BY b ORDER BY b`, b, MetricByID(f.Metric).expr, from), args...)
 		if err != nil {
 			return nil, err
 		}
